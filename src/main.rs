@@ -247,14 +247,6 @@ fn child_args(
     args.push(lat::timefmt::format_duration(cli.duration));
     args.push("-m".to_owned());
     args.push(cli.method.clone());
-    for header in &cli.headers {
-        args.push("-H".to_owned());
-        args.push(header.clone());
-    }
-    if let Some(body) = &cli.body {
-        args.push("-b".to_owned());
-        args.push(body.clone());
-    }
     args.push("--timeout".to_owned());
     args.push(cli.timeout.to_string());
     if cli.http2 {
@@ -293,6 +285,8 @@ struct ShardSecrets {
     proxy: Option<String>,
     bearer: Option<String>,
     basic: Option<String>,
+    headers: Vec<String>,
+    body: Option<String>,
 }
 
 async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
@@ -312,6 +306,12 @@ async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
                 }
                 if cli.basic.is_none() {
                     cli.basic = secrets.basic;
+                }
+                if cli.headers.is_empty() {
+                    cli.headers = secrets.headers;
+                }
+                if cli.body.is_none() {
+                    cli.body = secrets.body;
                 }
             }
         }
@@ -426,6 +426,8 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
                 proxy: cli.proxy.clone(),
                 bearer: cli.bearer.clone(),
                 basic: cli.basic.clone(),
+                headers: cli.headers.clone(),
+                body: cli.body.clone(),
             };
             let line = serde_json::to_string(&secrets).unwrap_or_else(|_| "{}".to_owned());
             let _ = writeln!(input, "{line}");
@@ -480,11 +482,15 @@ mod shard_tests {
             proxy: Some("http://p:8080".to_owned()),
             bearer: Some("t".to_owned()),
             basic: None,
+            headers: vec!["X-Test: yes".to_owned()],
+            body: Some("ping".to_owned()),
         };
         let line = serde_json::to_string(&secrets).unwrap();
         let back: ShardSecrets = serde_json::from_str(&line).unwrap();
         assert_eq!(back.proxy.as_deref(), Some("http://p:8080"));
         assert_eq!(back.bearer.as_deref(), Some("t"));
+        assert_eq!(back.headers, vec!["X-Test: yes".to_owned()]);
+        assert_eq!(back.body.as_deref(), Some("ping"));
         assert!(back.basic.is_none());
     }
 }
@@ -507,5 +513,36 @@ mod deadline_tests {
     fn rejects_unrepresentable_deadlines() {
         assert!(checked_deadline(Duration::from_secs(u64::MAX), Duration::ZERO).is_err());
         assert!(checked_deadline(Duration::from_secs(1), Duration::from_secs(1)).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod argv_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn child_args_do_not_carry_headers_or_body() {
+        let cli = Cli::parse_from([
+            "lat",
+            "http://127.0.0.1/",
+            "-H",
+            "Authorization: Bearer secret-token",
+            "-b",
+            "secret-body",
+        ]);
+        let args = child_args(
+            &cli,
+            "http://127.0.0.1/",
+            0,
+            1,
+            None,
+            1,
+            1,
+            std::path::Path::new("shard.json"),
+        );
+        assert!(!args.iter().any(|arg| arg.contains("secret-token")));
+        assert!(!args.iter().any(|arg| arg.contains("secret-body")));
+        assert!(!args.iter().any(|arg| arg == "-H" || arg == "-b"));
     }
 }
