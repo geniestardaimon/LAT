@@ -50,6 +50,20 @@ Security hardening from an independent review:
 - Warn when --unlimited is combined with --assume-authorized.
 - Pin GitHub Actions to commit SHAs and publish releases as drafts, then flip them live.
 
+## 1.1.4 - 2026-12-06
+
+- Thresholds count HTTP responses with status >= 400 as errors: `error-rate` now covers
+  transport and HTTP errors, with separate `transport-error-rate` and `http-error-rate`
+  metrics. Latency gates fail when a run produced no completed requests.
+- The text report, JSON, HTML cards and Prometheus expose `http_errors` and `server_errors`.
+- Config files can no longer override explicit CLI flags, cannot enable `--unlimited` or
+  `--insecure`, and gain `--no-http2`/`--no-cookie-jar` off switches. Oversized configured
+  durations fail cleanly instead of panicking.
+- Shard children receive request headers and bodies over the stdin payload rather than argv.
+- Scenario step URLs reject placeholders in the authority; rendered URLs are percent-encoded
+  and validated against the target origin before every request.
+- The interactive setup honours fail-on thresholds, HTML exports and baseline comparisons.
+
 ## 1.1.3 - 2026-12-05
 
 - Shard credentials travel to child processes over a stdin pipe instead of environment
