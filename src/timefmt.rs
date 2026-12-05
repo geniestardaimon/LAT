@@ -18,7 +18,7 @@ pub fn parse(input: &str) -> Result<Duration, String> {
         let value: f64 = number
             .parse()
             .map_err(|_| format!("invalid duration '{input}'"))?;
-        if !value.is_finite() || value < 0.0 {
+        if !value.is_finite() || value < 0.0 || value > 1e12 {
             return Err(format!("invalid duration '{input}'"));
         }
         let unit_len = tail.chars().take_while(|c| c.is_ascii_alphabetic()).count();

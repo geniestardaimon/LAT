@@ -13,7 +13,12 @@ pub fn data_dir() -> PathBuf {
     for legacy_name in [".laost", ".ldost"] {
         let legacy = home.join(legacy_name);
         if !current.exists() && legacy.is_dir() {
-            let _ = std::fs::rename(&legacy, &current);
+            let linked = std::fs::symlink_metadata(&legacy)
+                .map(|metadata| metadata.file_type().is_symlink())
+                .unwrap_or(true);
+            if !linked {
+                let _ = std::fs::rename(&legacy, &current);
+            }
         }
     }
     current

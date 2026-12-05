@@ -103,7 +103,10 @@ pub struct CookieJar {
 
 impl CookieJar {
     fn request_header(&self) -> Option<String> {
-        let values = self.values.lock().expect("cookie jar poisoned");
+        let values = self
+            .values
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if values.is_empty() {
             return None;
         }
@@ -117,7 +120,10 @@ impl CookieJar {
     }
 
     fn store(&self, headers: &HeaderMap) {
-        let mut values = self.values.lock().expect("cookie jar poisoned");
+        let mut values = self
+            .values
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for value in headers.get_all(SET_COOKIE) {
             let Ok(raw) = value.to_str() else {
                 continue;
@@ -670,7 +676,9 @@ fn record(
     if !measured {
         return;
     }
-    let mut state = state.lock().expect("stats mutex poisoned");
+    let mut state = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     match outcome {
         Outcome::Success {
             status,
@@ -711,7 +719,9 @@ fn collect_step_stats(workers: &[SharedStats], plan: &Plan) -> Vec<(String, Work
         .map(|(index, step)| {
             let mut merged = WorkerStats::new();
             for worker in workers {
-                let state = worker.lock().expect("stats mutex poisoned");
+                let state = worker
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if let Some(stats) = state.steps.get(&index) {
                     merged.merge(stats.clone());
                 }
@@ -740,7 +750,9 @@ fn collect(workers: &[SharedStats]) -> (WorkerStats, WindowStats) {
     let mut stats = WorkerStats::new();
     let mut window = WindowStats::new();
     for worker in workers {
-        let mut state = worker.lock().expect("stats mutex poisoned");
+        let mut state = worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         stats.merge(state.stats.clone());
         window.merge(&state.window);
         state.window.reset();

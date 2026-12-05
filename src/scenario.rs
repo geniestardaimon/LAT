@@ -64,7 +64,7 @@ pub struct Plan {
     pub data: Vec<BTreeMap<String, String>>,
     pub ramp: Option<Ramp>,
     pub warmup: Duration,
-    total_weight: u32,
+    total_weight: u64,
 }
 
 impl Plan {
@@ -121,10 +121,16 @@ impl Plan {
                 weight,
             });
         }
-        let total_weight: u32 = steps.iter().map(|step| step.weight).sum();
+        let total_weight: u64 = steps
+            .iter()
+            .try_fold(0u64, |sum, step| sum.checked_add(u64::from(step.weight)))
+            .context("scenario weights overflow")?;
 
         let data = match file.data {
-            Some(relative) => load_data(&base_dir.join(relative))?,
+            Some(relative) => {
+                let path = resolve_data_path(base_dir, &relative)?;
+                load_data(&path)?
+            }
             None => Vec::new(),
         };
 
@@ -185,12 +191,12 @@ impl Plan {
         x ^= x >> 7;
         x ^= x << 17;
         *rng = x;
-        let mut point = ((x >> 33) % self.total_weight as u64) as u32;
+        let mut point = (x >> 33) % self.total_weight;
         for (index, step) in self.steps.iter().enumerate() {
-            if point < step.weight {
+            if point < u64::from(step.weight) {
                 return index;
             }
-            point -= step.weight;
+            point -= u64::from(step.weight);
         }
         self.steps.len() - 1
     }
@@ -305,6 +311,30 @@ fn resolve_uri(base: &Url, path: &str) -> Result<String> {
         );
     }
     Ok(joined)
+}
+
+fn resolve_data_path(base: &Path, relative: &Path) -> Result<PathBuf> {
+    let candidate = relative;
+    if candidate.is_absolute() {
+        bail!("scenario data file must be a relative path inside the scenario directory");
+    }
+    if candidate
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        bail!("scenario data file must stay inside the scenario directory");
+    }
+    let base = base
+        .canonicalize()
+        .with_context(|| format!("could not resolve {}", base.display()))?;
+    let joined = base.join(candidate);
+    let path = joined
+        .canonicalize()
+        .with_context(|| format!("could not resolve {}", joined.display()))?;
+    if !path.starts_with(&base) {
+        bail!("scenario data file must stay inside the scenario directory");
+    }
+    Ok(path)
 }
 
 fn load_data(path: &Path) -> Result<Vec<BTreeMap<String, String>>> {

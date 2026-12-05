@@ -34,3 +34,18 @@ First public release (codename koala).
   loopback-only metrics.
 - Measurement Contract v1 covering report schemas, exit codes and on-disk paths.
 
+
+## 1.1.1 - 2026-12-05
+
+Security hardening from an independent review:
+
+- Reject target URLs that embed credentials, so userinfo can never reach reports, logs or archives.
+- Shard children now inherit authorization, pinned addresses and credentials through the environment
+  instead of argv; the parent gate is no longer hardcoded open.
+- Confine scenario data files to the scenario directory (no absolute paths, .. or symlink escapes).
+- Bound duration parsing and shard counters, reject oversized histogram blobs, and recover poisoned
+  locks instead of panicking.
+- Write profile updates through an unpredictable create-new temporary file; skip symlinked legacy
+  data directories during migration.
+- Warn when --unlimited is combined with --assume-authorized.
+- Pin GitHub Actions to commit SHAs and publish releases as drafts, then flip them live.

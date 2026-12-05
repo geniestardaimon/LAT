@@ -251,10 +251,6 @@ fn child_args(
     if cli.http2 {
         args.push("--http2".to_owned());
     }
-    if let Some(proxy) = &cli.proxy {
-        args.push("--proxy".to_owned());
-        args.push(proxy.clone());
-    }
     if cli.insecure {
         args.push("--insecure".to_owned());
     }
@@ -271,18 +267,9 @@ fn child_args(
     if cli.cookie_jar {
         args.push("--cookie-jar".to_owned());
     }
-    if let Some(token) = &cli.bearer {
-        args.push("--bearer".to_owned());
-        args.push(token.clone());
-    }
-    if let Some(basic) = &cli.basic {
-        args.push("--basic".to_owned());
-        args.push(basic.clone());
-    }
     if cli.unlimited {
         args.push("--unlimited".to_owned());
     }
-    args.push("--assume-authorized".to_owned());
     args.push("--shard-index".to_owned());
     args.push(index.to_string());
     args.push("--shard-total".to_owned());
@@ -292,14 +279,35 @@ fn child_args(
     args
 }
 
-async fn run_shard(cli: Cli, index: usize, total: usize) -> Result<()> {
+async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
     let raw = cli
         .target
         .clone()
         .ok_or_else(|| anyhow::anyhow!("shard {index}/{total} has no target"))?;
-    let target = guard::validate(&raw)?;
+    if let Ok(proxy) = std::env::var("LAT_SHARD_PROXY") {
+        cli.proxy = Some(proxy);
+    }
+    if let Ok(token) = std::env::var("LAT_SHARD_BEARER") {
+        cli.bearer = Some(token);
+    }
+    if let Ok(basic) = std::env::var("LAT_SHARD_BASIC") {
+        cli.basic = Some(basic);
+    }
+    let authorized = std::env::var("LAT_SHARD_AUTHORIZED").as_deref() == Ok("1");
+    let addrs: Vec<std::net::SocketAddr> = std::env::var("LAT_SHARD_ADDRS")
+        .map(|raw| {
+            raw.split(',')
+                .filter_map(|item| item.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let target = if addrs.is_empty() {
+        guard::validate(&raw)?
+    } else {
+        guard::validate_pinned(&raw, addrs)?
+    };
     guard::enforce_caps(&cli)?;
-    guard::authorize(&target, true)?;
+    guard::authorize(&target, authorized)?;
     let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
     let deadline = Instant::now() + cfg.duration;
     let data = engine::run_data(cfg, deadline, None, true).await?;
@@ -373,8 +381,27 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
             &out,
         );
         let executable = std::env::current_exe().context("cannot locate the lat executable")?;
-        let child = std::process::Command::new(executable)
+        let pinned = target
+            .addrs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut command = std::process::Command::new(executable);
+        command
             .args(&args)
+            .env("LAT_SHARD_AUTHORIZED", "1")
+            .env("LAT_SHARD_ADDRS", pinned);
+        if let Some(proxy) = &cli.proxy {
+            command.env("LAT_SHARD_PROXY", proxy);
+        }
+        if let Some(token) = &cli.bearer {
+            command.env("LAT_SHARD_BEARER", token);
+        }
+        if let Some(basic) = &cli.basic {
+            command.env("LAT_SHARD_BASIC", basic);
+        }
+        let child = command
             .spawn()
             .with_context(|| format!("could not start shard {index}"))?;
         children.push((index, child));

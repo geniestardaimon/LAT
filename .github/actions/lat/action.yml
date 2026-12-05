@@ -26,9 +26,9 @@ runs:
   using: composite
   steps:
     - name: Toolchain
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
     - name: Cache
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
     - name: Build
       shell: bash
       run: cargo build --release
@@ -49,7 +49,7 @@ runs:
         ./target/release/lat "$TARGET" --rate "$RATE" -d "$DURATION" "${args[@]}" $EXTRA
     - name: Upload evidence
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
         name: lat-evidence
         path: |

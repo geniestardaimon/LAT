@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use hdrhistogram::serialization::{Deserializer, Serializer, V2Serializer};
 use hdrhistogram::Histogram;
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,9 @@ pub fn encode(hist: &Histogram<u64>) -> Vec<u8> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Histogram<u64>> {
+    if bytes.len() > 1_048_576 {
+        bail!("shard histogram is too large");
+    }
     let mut cursor = bytes;
     Deserializer::new()
         .deserialize(&mut cursor)
@@ -148,18 +151,24 @@ pub fn merge(reports: &[ShardReport]) -> Result<Summary> {
     let mut timeline: Vec<(Sample, Histogram<u64>, Histogram<u64>)> = Vec::new();
 
     for report in reports {
+        if !report.elapsed_s.is_finite() || report.elapsed_s < 0.0 || report.elapsed_s > 1e12 {
+            bail!("shard report has an invalid elapsed time");
+        }
         let shard = &report.stats;
-        stats.attempted += shard.attempted;
-        stats.completed += shard.completed;
-        stats.transport_errors += shard.transport_errors;
-        stats.ok += shard.ok;
-        stats.bytes += shard.bytes;
+        stats.attempted = stats.attempted.saturating_add(shard.attempted);
+        stats.completed = stats.completed.saturating_add(shard.completed);
+        stats.transport_errors = stats
+            .transport_errors
+            .saturating_add(shard.transport_errors);
+        stats.ok = stats.ok.saturating_add(shard.ok);
+        stats.bytes = stats.bytes.saturating_add(shard.bytes);
         merge_hist(&mut stats.latency_us, &shard.latency)?;
         merge_hist(&mut stats.ttfb_us, &shard.ttfb)?;
         merge_hist(&mut stats.corrected_us, &shard.corrected)?;
         merge_hist(&mut stats.queue_us, &shard.queue)?;
         for (code, count) in &shard.status {
-            *stats.status.entry(*code).or_insert(0) += count;
+            let entry = stats.status.entry(*code).or_insert(0);
+            *entry = entry.saturating_add(*count);
         }
         elapsed_s = elapsed_s.max(report.elapsed_s);
         dropped = dropped.saturating_add(report.dropped);
@@ -173,11 +182,13 @@ pub fn merge(reports: &[ShardReport]) -> Result<Summary> {
                 }
             };
             let target = &mut steps[index].1;
-            target.attempted += step.attempted;
-            target.completed += step.completed;
-            target.transport_errors += step.transport_errors;
-            target.ok += step.ok;
-            target.bytes += step.bytes;
+            target.attempted = target.attempted.saturating_add(step.attempted);
+            target.completed = target.completed.saturating_add(step.completed);
+            target.transport_errors = target
+                .transport_errors
+                .saturating_add(step.transport_errors);
+            target.ok = target.ok.saturating_add(step.ok);
+            target.bytes = target.bytes.saturating_add(step.bytes);
             merge_hist(&mut target.latency_us, &step.latency)?;
             merge_hist(&mut target.ttfb_us, &step.ttfb)?;
         }

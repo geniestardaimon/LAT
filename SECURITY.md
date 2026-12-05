@@ -27,3 +27,9 @@ the output of `lat --version`. Do not open a public issue for a vulnerability.
 
 `cargo deny check` runs in CI and gates on RustSec advisories, licenses, wildcard dependencies
 and unknown registries.
+
+## Release integrity
+
+Install scripts download the archive and SHA256SUMS from the same GitHub release, so the
+checksum protects against a corrupted download, not against a compromised release. Verify the
+release tag; for high-assurance use, build from source or check the tag source.

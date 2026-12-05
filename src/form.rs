@@ -445,9 +445,25 @@ pub fn save_profiles_to(profiles: &Profiles, path: &Path) -> Result<()> {
     let mut profiles = profiles.clone();
     profiles.version = profiles.version.max(2);
     let json = serde_json::to_string_pretty(&profiles)?;
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, json)
-        .with_context(|| format!("could not write {}", temporary.display()))?;
+    let unique = format!(
+        "json.{}.{}.tmp",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    );
+    let temporary = path.with_extension(unique);
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .with_context(|| format!("could not create {}", temporary.display()))?;
+        file.write_all(json.as_bytes())
+            .with_context(|| format!("could not write {}", temporary.display()))?;
+    }
     std::fs::rename(&temporary, path)
         .with_context(|| format!("could not replace {}", path.display()))?;
     Ok(())

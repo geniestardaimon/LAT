@@ -12,6 +12,7 @@ pub const MAX_CONCURRENCY: usize = 50;
 pub const MAX_WORKERS: usize = 256;
 pub const MAX_DURATION: Duration = Duration::from_secs(600);
 
+#[derive(Debug)]
 pub struct Target {
     pub url: Url,
     pub host: String,
@@ -20,10 +21,21 @@ pub struct Target {
 }
 
 pub fn validate(raw: &str) -> Result<Target> {
+    validate_with(raw, None)
+}
+
+pub fn validate_pinned(raw: &str, addrs: Vec<SocketAddr>) -> Result<Target> {
+    validate_with(raw, Some(addrs))
+}
+
+fn validate_with(raw: &str, pinned: Option<Vec<SocketAddr>>) -> Result<Target> {
     let url = Url::parse(raw).with_context(|| format!("'{raw}' is not a valid URL"))?;
     match url.scheme() {
         "http" | "https" => {}
         other => bail!("unsupported scheme '{other}': only http and https are allowed"),
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("target URLs must not contain credentials; use --bearer or --basic");
     }
     let host = url
         .host_str()
@@ -32,7 +44,10 @@ pub fn validate(raw: &str) -> Result<Target> {
     let port = url.port_or_known_default().unwrap_or(80);
 
     validate_host(&host)?;
-    let addrs = resolve(&host, port);
+    let addrs = match pinned {
+        Some(addrs) if !addrs.is_empty() => addrs,
+        _ => resolve(&host, port),
+    };
     let is_local = host_is_local(&host, &addrs);
 
     Ok(Target {
@@ -56,6 +71,11 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
         bail!("timeout must be at least 1 second");
     }
 
+    if cli.unlimited && cli.assume_authorized {
+        eprintln!(
+            "warning: --unlimited with --assume-authorized removes the safety ceilings and the public-target confirmation"
+        );
+    }
     if cli.unlimited {
         return Ok(());
     }
@@ -241,6 +261,15 @@ mod tests {
     fn rejects_non_http_schemes() {
         assert!(validate("ftp://127.0.0.1/").is_err());
         assert!(validate("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn credentials_in_url_are_rejected() {
+        let error = validate("http://user:secret@127.0.0.1/").unwrap_err();
+        assert!(
+            error.to_string().contains("credentials"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]
