@@ -1069,10 +1069,15 @@ pub async fn run_data(
     let plan = cfg.plan.clone();
     let warmup = plan.as_ref().map(|plan| plan.warmup).unwrap_or_default();
     let measure_start = started + warmup;
-    if deadline <= measure_start {
-        bail!("the run deadline expired before measurement started");
-    }
-    let end = deadline.min(measure_start + cfg.duration);
+    // An external deadline shortens the window; a deadline that is already in
+    // the past (a caller that passes `Instant::now()` as "no deadline") leaves
+    // the configured duration intact.
+    let configured_end = measure_start + cfg.duration;
+    let end = if deadline > measure_start {
+        deadline.min(configured_end)
+    } else {
+        configured_end
+    };
 
     let worker_count = match cfg.mode {
         Mode::Closed { concurrency } => {
