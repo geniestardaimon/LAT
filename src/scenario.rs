@@ -301,6 +301,13 @@ fn resolve_uri(base: &Url, path: &str) -> Result<String> {
     } else {
         format!("{}/{}", base.origin().ascii_serialization(), trimmed)
     };
+    let authority = joined
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .unwrap_or("");
+    if authority.contains('{') || authority.contains('}') {
+        bail!("placeholders are not allowed in the scheme, host, port or userinfo");
+    }
     let sample = joined.replace(['{', '}'], "x");
     let parsed = Url::parse(&sample).with_context(|| format!("invalid step path '{path}'"))?;
     if parsed.origin() != base.origin() {
@@ -468,5 +475,85 @@ mod tests {
             r#"{"ramp": [{"duration": "1s", "concurrency": 5}], "steps": [{"path": "/"}]}"#,
         );
         assert!(Plan::build(file, std::path::Path::new("."), &target(), &cli(true)).is_err());
+    }
+}
+fn encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        let ch = byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+pub fn render_path(template: &str, row: Option<&BTreeMap<String, String>>) -> String {
+    let Some(row) = row else {
+        return template.to_owned();
+    };
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let key = &after[..close];
+        match row.get(key) {
+            Some(value) => out.push_str(&encode_component(value)),
+            None => {
+                out.push('{');
+                out.push_str(key);
+                out.push('}');
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn validate_rendered(rendered: &str, base: &Url) -> Result<()> {
+    let parsed =
+        Url::parse(rendered).with_context(|| format!("invalid rendered URL '{rendered}'"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("rendered URLs must not contain credentials");
+    }
+    if parsed.origin() != base.origin() {
+        bail!("rendered URL must stay on the target origin");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod lat04_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn rejects_authority_placeholders() {
+        let base = Url::parse("http://127.0.0.1:8124/").unwrap();
+        assert!(resolve_uri(&base, "http://{h}:8124/").is_err());
+        assert!(resolve_uri(&base, "/ok").is_ok());
+    }
+
+    #[test]
+    fn render_path_encodes_values() {
+        let mut row = BTreeMap::new();
+        row.insert("v".to_owned(), "a/b c".to_owned());
+        assert_eq!(render_path("/x/{v}", Some(&row)), "/x/a%2Fb%20c");
+    }
+
+    #[test]
+    fn rendered_origin_is_enforced() {
+        let base = Url::parse("http://127.0.0.1:8124/").unwrap();
+        assert!(validate_rendered("http://127.0.0.1:8124/x", &base).is_ok());
+        assert!(validate_rendered("http://127.0.0.1:9999/x", &base).is_err());
+        assert!(validate_rendered("http://u:p@127.0.0.1:8124/x", &base).is_err());
     }
 }

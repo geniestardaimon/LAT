@@ -579,11 +579,12 @@ fn make_request(
     row: Option<&BTreeMap<String, String>>,
 ) -> Result<Request<Full<Bytes>>> {
     let (method, uri, body) = match step {
-        Some(step) => (
-            step.method.clone(),
-            scenario::render(&step.uri, row),
-            scenario::render(&step.body, row),
-        ),
+        Some(step) => {
+            let uri = scenario::render_path(&step.uri, row);
+            let base = url::Url::parse(&cfg.uri.to_string()).context("invalid target URI")?;
+            scenario::validate_rendered(&uri, &base)?;
+            (step.method.clone(), uri, scenario::render(&step.body, row))
+        }
         None => (
             cfg.method.clone(),
             cfg.uri.to_string(),
