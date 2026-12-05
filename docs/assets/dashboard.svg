@@ -2,7 +2,7 @@
 <rect width="920" height="510" fill="#101418"/>
 <g font-family="Consolas, Menlo, monospace" font-size="15" fill="#d7dde3">
 <text x="12" y="24" xml:space="preserve">┌ session ─────────────────────────────────────────────────────────────────────────────────────────┐</text>
-<text x="12" y="40" xml:space="preserve">│LAoST 1.0.0  authorized load analysis                                                             │</text>
+<text x="12" y="40" xml:space="preserve">│LAoST 1.1.0  authorized load analysis                                                             │</text>
 <text x="12" y="56" xml:space="preserve">│target http://127.0.0.1:8099/   |   open-loop, 500 rps, 64 workers   |   auto (ALPN-aware)        │</text>
 <text x="12" y="72" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
 <text x="12" y="88" xml:space="preserve">┌ live ────────────────────────────────────────────────────────────────────────────────────────────┐</text>
