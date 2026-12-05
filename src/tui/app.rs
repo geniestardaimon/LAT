@@ -349,6 +349,16 @@ impl App {
         self.message = None;
         match self.prepare() {
             Ok((target, cfg, data)) => {
+                let checks = match threshold::parse_all(&form::split_headers(&data.fail_on)) {
+                    Ok(checks) => checks,
+                    Err(err) => {
+                        self.message = Some(format!("{err:#}"));
+                        return;
+                    }
+                };
+                if !checks.is_empty() {
+                    self.checks = checks;
+                }
                 if target.is_local {
                     self.launch(target, cfg, data);
                 } else {
@@ -379,13 +389,21 @@ impl App {
 
     fn launch(&mut self, target: Target, cfg: Arc<Config>, data: FormData) {
         let (tx, rx) = watch::channel(Summary::empty());
-        let deadline = Instant::now()
-            + cfg.duration
-            + cfg
-                .plan
-                .as_ref()
-                .map(|plan| plan.warmup)
-                .unwrap_or_default();
+        let warmup = cfg
+            .plan
+            .as_ref()
+            .map(|plan| plan.warmup)
+            .unwrap_or_default();
+        let Some(total) = cfg.duration.checked_add(warmup) else {
+            self.message = Some("duration is too large".to_owned());
+            self.screen = Screen::Setup;
+            return;
+        };
+        let Some(deadline) = Instant::now().checked_add(total) else {
+            self.message = Some("duration is too large".to_owned());
+            self.screen = Screen::Setup;
+            return;
+        };
         let engine_cfg = cfg.clone();
         let handle = tokio::spawn(async move { engine::run(engine_cfg, deadline, Some(tx)).await });
         let _ = report::log_run_start(&target, &cfg);
@@ -462,6 +480,22 @@ impl App {
                     match report::write_csv(&path, &summary) {
                         Ok(()) => notes.push(format!("csv -> {path}")),
                         Err(err) => notes.push(format!("csv failed: {err:#}")),
+                    }
+                }
+                if let Some(path) = path_option(&data.html_path) {
+                    if path == "-" {
+                        notes.push("html '-' is skipped inside the panel".to_owned());
+                    } else {
+                        match report::write_html(&path, &target, &cfg, &summary) {
+                            Ok(()) => notes.push(format!("html -> {path}")),
+                            Err(err) => notes.push(format!("html failed: {err:#}")),
+                        }
+                    }
+                }
+                if let Some(path) = path_option(&data.baseline) {
+                    match report::compare_baseline(&path, &summary) {
+                        Ok(lines) => notes.extend(lines),
+                        Err(err) => notes.push(format!("baseline failed: {err:#}")),
                     }
                 }
                 if summary.dropped > 0 {
