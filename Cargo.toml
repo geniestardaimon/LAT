@@ -1,0 +1,30 @@
+[package]
+name = "ldost"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "LDoST - Legal Denial of Service Tool: authorized load analysis"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+hdrhistogram = "7"
+http-body-util = "0.1"
+humantime = "2"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+url = "2"
+
+[dev-dependencies]
+axum = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

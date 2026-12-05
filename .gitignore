@@ -1,0 +1,8 @@
+target/
+
+NOTES.md
+AGENTS.md
+.agent/
+.env
+.env.*
+!.env.example
