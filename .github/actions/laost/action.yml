@@ -1,0 +1,58 @@
+name: LAoST load gate
+description: Run an authorized LAoST load analysis and fail the job when thresholds are breached.
+
+inputs:
+  target:
+    description: Target URL that the workflow is authorized to test.
+    required: true
+  rate:
+    description: Open-loop requests per second.
+    required: false
+    default: "50"
+  duration:
+    description: Measurement duration, e.g. 30s or 2m.
+    required: false
+    default: "30s"
+  scenario:
+    description: Optional scenario JSON path.
+    required: false
+    default: ""
+  args:
+    description: Extra CLI arguments.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Toolchain
+      uses: dtolnay/rust-toolchain@stable
+    - name: Cache
+      uses: Swatinem/rust-cache@v2
+    - name: Build
+      shell: bash
+      run: cargo build --release
+    - name: Analyze
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        RATE: ${{ inputs.rate }}
+        DURATION: ${{ inputs.duration }}
+        SCENARIO: ${{ inputs.scenario }}
+        EXTRA: ${{ inputs.args }}
+      run: |
+        set -euo pipefail
+        args=(--no-tui --assume-authorized --json laost-report.json --html laost-report.html --fail-on p99=500ms)
+        if [ -n "$SCENARIO" ]; then
+          args+=(--scenario "$SCENARIO")
+        fi
+        ./target/release/laost "$TARGET" --rate "$RATE" -d "$DURATION" "${args[@]}" $EXTRA
+    - name: Upload evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: laost-evidence
+        path: |
+          laost-report.json
+          laost-report.html
+        if-no-files-found: ignore

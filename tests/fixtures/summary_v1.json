@@ -1,0 +1,97 @@
+{
+  "attempted": 6,
+  "completed": 5,
+  "transport_errors": 1,
+  "ok": 5,
+  "bytes": 10,
+  "elapsed_s": 10.0,
+  "rps": 0.5,
+  "throughput_mib_s": 9.5367431640625e-7,
+  "dropped": 0,
+  "latency_ms": {
+    "p50": 1.2,
+    "p90": 4.001,
+    "p99": 4.001,
+    "p999": 4.001,
+    "min": 0.5,
+    "max": 4.001,
+    "mean": 1.8204,
+    "stdev": 1.2801344616875212
+  },
+  "ttfb_ms": {
+    "p50": 0.6,
+    "p90": 2.0,
+    "p99": 2.0,
+    "p999": 2.0,
+    "min": 0.25,
+    "max": 2.0,
+    "mean": 0.91,
+    "stdev": 0.6398437309218555
+  },
+  "corrected_ms": {
+    "p50": 1.2,
+    "p90": 4.001,
+    "p99": 4.001,
+    "p999": 4.001,
+    "min": 0.5,
+    "max": 4.001,
+    "mean": 1.8204,
+    "stdev": 1.2801344616875212
+  },
+  "queue_ms": {
+    "p50": 0.0,
+    "p90": 0.0,
+    "p99": 0.0,
+    "p999": 0.0,
+    "min": 0.0,
+    "max": 0.0,
+    "mean": 0.0,
+    "stdev": 0.0
+  },
+  "status_codes": {
+    "200": 5
+  },
+  "timeline": [
+    {
+      "second": 1.0,
+      "completed": 5,
+      "rps": 5.0,
+      "errors": 1,
+      "p50_ms": 1.2,
+      "p99_ms": 4.0,
+      "corrected_p50_ms": 1.2,
+      "corrected_p99_ms": 4.0
+    }
+  ],
+  "steps": [
+    {
+      "name": "home",
+      "attempted": 6,
+      "completed": 5,
+      "errors": 1,
+      "ok": 5,
+      "bytes": 10,
+      "rps": 0.5,
+      "latency_ms": {
+        "p50": 1.2,
+        "p90": 2.5,
+        "p99": 4.0,
+        "p999": 4.0,
+        "min": 0.5,
+        "max": 4.0,
+        "mean": 1.82,
+        "stdev": 1.2
+      },
+      "ttfb_ms": {
+        "p50": 0.6,
+        "p90": 1.25,
+        "p99": 2.0,
+        "p999": 2.0,
+        "min": 0.25,
+        "max": 2.0,
+        "mean": 0.91,
+        "stdev": 0.6
+      }
+    }
+  ]
+}

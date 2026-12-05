@@ -1,0 +1,387 @@
+use std::io::IsTerminal;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{bail, Context, Result};
+use clap::Parser;
+
+use laost::{cli::Cli, engine, guard, report, threshold, tui};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("laost: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<ExitCode> {
+    let cli = Cli::parse();
+
+    if let Some(shell) = cli.completions {
+        use clap::CommandFactory;
+        let mut command = Cli::command();
+        clap_complete::generate(shell, &mut command, "laost", &mut std::io::stdout());
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.man {
+        use clap::CommandFactory;
+        clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let checks = threshold::parse_all(&cli.fail_on)?;
+
+    if let Some(total) = cli.shard_total {
+        let index = cli.shard_index.unwrap_or(0);
+        run_shard(cli, index, total).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.shards > 1 {
+        return run_sharded(cli, checks).await;
+    }
+
+    let wants_setup = cli.target.as_deref().map_or(true, |target| target == "tui");
+
+    if wants_setup {
+        if !std::io::stdout().is_terminal() {
+            bail!("the interactive setup needs a terminal; pass a target URL for plain mode");
+        }
+        let outcome = tui::run(cli, checks.clone()).await?;
+        let Some(outcome) = outcome else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        report::print_text(&outcome.target, &outcome.cfg, &outcome.summary);
+        return Ok(report_breaches(&checks, &outcome.summary));
+    }
+
+    let raw = cli.target.clone().expect("target checked above");
+    let target = guard::validate(&raw)?;
+    guard::enforce_caps(&cli)?;
+    guard::authorize(&target, cli.assume_authorized)?;
+
+    let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
+    let _ = report::log_run_start(&target, &cfg);
+
+    let deadline = Instant::now()
+        + cfg.duration
+        + cfg
+            .plan
+            .as_ref()
+            .map(|plan| plan.warmup)
+            .unwrap_or_default();
+    let interactive = !cli.no_tui && std::io::stdout().is_terminal();
+
+    let summary = if interactive {
+        let (tx, rx) = tokio::sync::watch::channel(laost::metrics::Summary::empty());
+        let engine_cfg = cfg.clone();
+        let handle = tokio::spawn(async move { engine::run(engine_cfg, deadline, Some(tx)).await });
+
+        let mut terminal = ratatui::init();
+        let result = drive_dashboard(&mut terminal, &target, &cfg, deadline, rx, handle).await;
+        ratatui::restore();
+        result?
+    } else {
+        eprintln!(
+            "laost {} - {} | {} | {}",
+            env!("CARGO_PKG_VERSION"),
+            target.url,
+            cfg.mode_label(),
+            cfg.protocol_label()
+        );
+        if cfg.tls.insecure {
+            eprintln!("warning: TLS certificate verification is disabled (--insecure)");
+        }
+        engine::run(cfg.clone(), deadline, None).await?
+    };
+
+    report::print_text(&target, &cfg, &summary);
+    if let Some(path) = cli.baseline.as_deref() {
+        for line in report::compare_baseline(path, &summary)? {
+            println!("{line}");
+        }
+    }
+    if let Some(path) = cli.json.as_deref() {
+        report::write_json(path, &target, &cfg, &summary)?;
+    }
+    if let Some(path) = cli.csv.as_deref() {
+        report::write_csv(path, &summary)?;
+    }
+    if let Some(path) = cli.html.as_deref() {
+        report::write_html(path, &target, &cfg, &summary)?;
+    }
+    let _ = report::log_run_end(&target, &summary);
+    Ok(report_breaches(&checks, &summary))
+}
+
+fn report_breaches(checks: &[threshold::Check], summary: &laost::metrics::Summary) -> ExitCode {
+    let breaches = threshold::evaluate(checks, summary);
+    for breach in &breaches {
+        eprintln!("laost: threshold breach: {breach}");
+    }
+    if breaches.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
+}
+
+async fn drive_dashboard(
+    terminal: &mut ratatui::DefaultTerminal,
+    target: &guard::Target,
+    cfg: &engine::Config,
+    deadline: Instant,
+    mut progress: tokio::sync::watch::Receiver<laost::metrics::Summary>,
+    engine: tokio::task::JoinHandle<Result<laost::metrics::Summary>>,
+) -> Result<laost::metrics::Summary> {
+    use ratatui::crossterm::event::{self, Event, KeyCode, KeyModifiers};
+    use std::time::Duration;
+
+    let mut latest = laost::metrics::Summary::empty();
+    let mut trend: Vec<f64> = Vec::new();
+    loop {
+        while event::poll(Duration::ZERO)? {
+            if let Event::Key(key) = event::read()? {
+                let quit = matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)
+                    || (key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL));
+                if quit {
+                    engine.abort();
+                    anyhow::bail!("interrupted by user");
+                }
+            }
+        }
+
+        if progress.has_changed().unwrap_or(false) {
+            latest = progress.borrow_and_update().clone();
+            trend.push(latest.rps);
+            if trend.len() > 120 {
+                trend.remove(0);
+            }
+        }
+        terminal
+            .draw(|frame| tui::draw_dashboard(frame, target, cfg, deadline, &latest, &trend))?;
+
+        if engine.is_finished() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    engine.await?
+}
+
+fn split(total: usize, index: usize, shards: usize) -> usize {
+    total / shards + usize::from(index < total % shards)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn child_args(
+    cli: &Cli,
+    target: &str,
+    index: usize,
+    total: usize,
+    rate: Option<u64>,
+    concurrency: usize,
+    workers: usize,
+    out: &std::path::Path,
+) -> Vec<String> {
+    let mut args = vec!["--no-tui".to_owned(), target.to_owned()];
+    match rate {
+        Some(rate) => {
+            args.push("--rate".to_owned());
+            args.push(rate.to_string());
+            args.push("--workers".to_owned());
+            args.push(workers.to_string());
+        }
+        None => {
+            args.push("-c".to_owned());
+            args.push(concurrency.to_string());
+        }
+    }
+    args.push("-d".to_owned());
+    args.push(laost::timefmt::format_duration(cli.duration));
+    args.push("-m".to_owned());
+    args.push(cli.method.clone());
+    for header in &cli.headers {
+        args.push("-H".to_owned());
+        args.push(header.clone());
+    }
+    if let Some(body) = &cli.body {
+        args.push("-b".to_owned());
+        args.push(body.clone());
+    }
+    args.push("--timeout".to_owned());
+    args.push(cli.timeout.to_string());
+    if cli.http2 {
+        args.push("--http2".to_owned());
+    }
+    if let Some(proxy) = &cli.proxy {
+        args.push("--proxy".to_owned());
+        args.push(proxy.clone());
+    }
+    if cli.insecure {
+        args.push("--insecure".to_owned());
+    }
+    for (flag, path) in [
+        ("--ca-cert", &cli.ca_cert),
+        ("--client-cert", &cli.client_cert),
+        ("--client-key", &cli.client_key),
+    ] {
+        if let Some(path) = path {
+            args.push(flag.to_owned());
+            args.push(path.to_string_lossy().into_owned());
+        }
+    }
+    if cli.cookie_jar {
+        args.push("--cookie-jar".to_owned());
+    }
+    if let Some(token) = &cli.bearer {
+        args.push("--bearer".to_owned());
+        args.push(token.clone());
+    }
+    if let Some(basic) = &cli.basic {
+        args.push("--basic".to_owned());
+        args.push(basic.clone());
+    }
+    if cli.unlimited {
+        args.push("--unlimited".to_owned());
+    }
+    args.push("--assume-authorized".to_owned());
+    args.push("--shard-index".to_owned());
+    args.push(index.to_string());
+    args.push("--shard-total".to_owned());
+    args.push(total.to_string());
+    args.push("--shard-out".to_owned());
+    args.push(out.to_string_lossy().into_owned());
+    args
+}
+
+async fn run_shard(cli: Cli, index: usize, total: usize) -> Result<()> {
+    let raw = cli
+        .target
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("shard {index}/{total} has no target"))?;
+    let target = guard::validate(&raw)?;
+    guard::enforce_caps(&cli)?;
+    guard::authorize(&target, true)?;
+    let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
+    let deadline = Instant::now() + cfg.duration;
+    let data = engine::run_data(cfg, deadline, None).await?;
+    let report = laost::shard::ShardReport::from_parts(
+        target.url.as_str(),
+        data.summary.elapsed_s,
+        data.summary.dropped,
+        &data.stats,
+        &data.steps,
+        &data.timeline,
+    );
+    let out = cli
+        .shard_out
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("shard {index}/{total} has no output path"))?;
+    report.write(&out)?;
+    Ok(())
+}
+
+async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode> {
+    if cli.shards > 32 {
+        bail!("--shards accepts at most 32 local processes");
+    }
+    if cli.scenario.is_some() {
+        bail!("--shards does not support --scenario yet; run the scenario unsharded");
+    }
+    if cli.ndjson.is_some() || cli.prometheus.is_some() {
+        bail!("--shards does not stream per-process output; drop --ndjson/--prometheus");
+    }
+    let raw = cli
+        .target
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("--shards needs a target URL"))?;
+    let target = guard::validate(&raw)?;
+    guard::enforce_caps(&cli)?;
+    guard::authorize(&target, cli.assume_authorized)?;
+
+    if let Some(rate) = cli.rate {
+        if rate < cli.shards as u64 {
+            bail!("--shards {0} needs --rate of at least {0}", cli.shards);
+        }
+    } else if cli.concurrency < cli.shards {
+        bail!("--shards {0} needs -c of at least {0}", cli.shards);
+    }
+    if cli.workers < cli.shards {
+        bail!("--shards {0} needs --workers of at least {0}", cli.shards);
+    }
+
+    let dir = laost::paths::data_dir()
+        .join("shards")
+        .join(std::process::id().to_string());
+    std::fs::create_dir_all(&dir)?;
+
+    let mut children = Vec::new();
+    for index in 0..cli.shards {
+        let rate = cli.rate.map(|rate| {
+            let base = rate / cli.shards as u64;
+            base + u64::from((index as u64) < rate % cli.shards as u64)
+        });
+        let concurrency = split(cli.concurrency, index, cli.shards).max(1);
+        let workers = split(cli.workers, index, cli.shards).max(1);
+        let out = dir.join(format!("shard-{index}.json"));
+        let args = child_args(
+            &cli,
+            &raw,
+            index,
+            cli.shards,
+            rate,
+            concurrency,
+            workers,
+            &out,
+        );
+        let executable = std::env::current_exe().context("cannot locate the laost executable")?;
+        let child = std::process::Command::new(executable)
+            .args(&args)
+            .spawn()
+            .with_context(|| format!("could not start shard {index}"))?;
+        children.push((index, child));
+    }
+
+    for (index, mut child) in children {
+        let status = child.wait()?;
+        if !status.success() {
+            bail!("shard {index} exited with {status}");
+        }
+    }
+
+    let mut reports = Vec::with_capacity(cli.shards);
+    for index in 0..cli.shards {
+        reports.push(laost::shard::ShardReport::read(
+            &dir.join(format!("shard-{index}.json")),
+        )?);
+    }
+    let summary = laost::shard::merge(&reports)?;
+    std::fs::remove_dir_all(&dir).ok();
+
+    let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
+    let _ = report::log_run_start(&target, &cfg);
+    report::print_text(&target, &cfg, &summary);
+    if let Some(path) = cli.baseline.as_deref() {
+        for line in report::compare_baseline(path, &summary)? {
+            println!("{line}");
+        }
+    }
+    if let Some(path) = cli.json.as_deref() {
+        report::write_json(path, &target, &cfg, &summary)?;
+    }
+    if let Some(path) = cli.csv.as_deref() {
+        report::write_csv(path, &summary)?;
+    }
+    if let Some(path) = cli.html.as_deref() {
+        report::write_html(path, &target, &cfg, &summary)?;
+    }
+    let _ = report::log_run_end(&target, &summary);
+    Ok(report_breaches(&checks, &summary))
+}

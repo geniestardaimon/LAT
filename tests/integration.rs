@@ -1,0 +1,307 @@
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Redirect};
+use axum::routing::{get, post};
+use axum::Router;
+use bytes::Bytes;
+use clap::Parser;
+use laost::cli::Cli;
+use laost::engine::{self, Config, CookieJar, Mode};
+use laost::guard;
+use laost::metrics::Summary;
+
+static COOKIE_HITS: AtomicUsize = AtomicUsize::new(0);
+
+async fn spawn_server() -> SocketAddr {
+    let app = Router::new()
+        .route("/", get(|| async { "ok" }))
+        .route("/redirect", get(|| async { Redirect::temporary("/") }))
+        .route("/echo", post(echo))
+        .route("/auth", get(auth))
+        .route("/cookie", get(cookie))
+        .route("/item/{id}", get(item));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    addr
+}
+
+async fn auth(headers: HeaderMap) -> StatusCode {
+    match headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    {
+        Some("Bearer secret") => StatusCode::OK,
+        _ => StatusCode::UNAUTHORIZED,
+    }
+}
+
+async fn cookie(headers: HeaderMap) -> impl IntoResponse {
+    let sent = headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("session=abc"));
+    if sent {
+        COOKIE_HITS.fetch_add(1, Ordering::Relaxed);
+    }
+    let mut response = (StatusCode::OK, "ok").into_response();
+    if !sent {
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            HeaderValue::from_static("session=abc; Path=/"),
+        );
+    }
+    response
+}
+
+async fn item(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
+    if id == "42" || id == "43" {
+        (StatusCode::OK, "item")
+    } else {
+        (StatusCode::NOT_FOUND, "missing")
+    }
+}
+
+async fn echo(method: Method, headers: HeaderMap, body: String) -> impl IntoResponse {
+    let marker = headers
+        .get("x-laost")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if method == Method::POST && marker == "yes" && body == "ping" {
+        (StatusCode::OK, "pong")
+    } else {
+        (StatusCode::BAD_REQUEST, "bad request")
+    }
+}
+
+fn config(addr: SocketAddr, mode: Mode) -> Config {
+    Config {
+        uri: format!("http://{addr}/").parse().unwrap(),
+        method: hyper::Method::GET,
+        headers: Vec::new(),
+        body: Bytes::new(),
+        timeout: Duration::from_secs(2),
+        duration: Duration::from_millis(400),
+        mode,
+        plan: None,
+        http2_only: false,
+        tls: Default::default(),
+        proxy: None,
+        auth: None,
+        cookies: None,
+        pinned: Vec::new(),
+        ndjson: None,
+        prometheus: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closed_loop_reports_clean_stats() {
+    let addr = spawn_server().await;
+    let cfg = Arc::new(config(addr, Mode::Closed { concurrency: 4 }));
+    let deadline = Instant::now() + Duration::from_millis(400);
+
+    let summary = engine::run(cfg, deadline, None).await.unwrap();
+
+    assert!(summary.completed > 20, "completed={}", summary.completed);
+    assert_eq!(summary.transport_errors, 0);
+    assert_eq!(
+        summary.status_codes.get("200").copied().unwrap_or(0),
+        summary.completed
+    );
+    assert!(summary.latency_ms.p99 >= summary.latency_ms.p50);
+    assert!(summary.latency_ms.max >= summary.latency_ms.p999);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_loop_keeps_the_requested_rate() {
+    let addr = spawn_server().await;
+    let mut base = config(
+        addr,
+        Mode::Open {
+            rate: 100,
+            workers: 16,
+        },
+    );
+    base.duration = Duration::from_secs(1);
+    let cfg = Arc::new(base);
+    let deadline = Instant::now() + Duration::from_secs(1);
+
+    let summary = engine::run(cfg, deadline, None).await.unwrap();
+
+    assert!(summary.completed >= 60, "completed={}", summary.completed);
+    assert!(summary.completed <= 130, "completed={}", summary.completed);
+    assert_eq!(summary.transport_errors, 0);
+    assert_eq!(summary.dropped, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn progress_channel_delivers_live_samples() {
+    let addr = spawn_server().await;
+    let cfg = Arc::new(config(addr, Mode::Closed { concurrency: 2 }));
+    let deadline = Instant::now() + Duration::from_millis(1_200);
+    let (tx, mut rx) = tokio::sync::watch::channel(Summary::empty());
+
+    let runner = tokio::spawn(engine::run(cfg, deadline, Some(tx)));
+    rx.changed().await.unwrap();
+    let live = rx.borrow_and_update().clone();
+
+    assert!(live.completed > 0, "live sample had no completed requests");
+    assert!(live.elapsed_s > 0.0);
+
+    let summary = runner.await.unwrap().unwrap();
+    assert!(summary.completed >= live.completed);
+    assert!(!summary.timeline.is_empty(), "timeline was not sampled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirects_are_counted_not_followed() {
+    let addr = spawn_server().await;
+    let mut cfg = config(addr, Mode::Closed { concurrency: 2 });
+    cfg.uri = format!("http://{addr}/redirect").parse().unwrap();
+    cfg.duration = Duration::from_millis(300);
+    let deadline = Instant::now() + Duration::from_millis(300);
+
+    let summary = engine::run(Arc::new(cfg), deadline, None).await.unwrap();
+
+    assert_eq!(summary.transport_errors, 0);
+    assert_eq!(
+        summary.status_codes.get("307").copied().unwrap_or(0),
+        summary.completed
+    );
+    assert!(!summary.status_codes.contains_key("200"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn method_headers_and_body_are_sent() {
+    let addr = spawn_server().await;
+    let mut cfg = config(addr, Mode::Closed { concurrency: 2 });
+    cfg.uri = format!("http://{addr}/echo").parse().unwrap();
+    cfg.method = hyper::Method::POST;
+    cfg.headers = vec![("x-laost".to_owned(), "yes".to_owned())];
+    cfg.body = Bytes::from_static(b"ping");
+    let deadline = Instant::now() + Duration::from_millis(300);
+
+    let summary = engine::run(Arc::new(cfg), deadline, None).await.unwrap();
+
+    assert_eq!(summary.transport_errors, 0);
+    assert!(summary.completed > 0);
+    assert_eq!(
+        summary.status_codes.get("200").copied().unwrap_or(0),
+        summary.completed
+    );
+    assert_eq!(summary.bytes, summary.completed * 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bearer_auth_is_sent_on_every_request() {
+    let addr = spawn_server().await;
+    let mut cfg = config(addr, Mode::Closed { concurrency: 2 });
+    cfg.uri = format!("http://{addr}/auth").parse().unwrap();
+    cfg.auth = Some("Bearer secret".to_owned());
+    cfg.duration = Duration::from_millis(250);
+    let deadline = Instant::now() + Duration::from_millis(250);
+
+    let summary = engine::run(Arc::new(cfg), deadline, None).await.unwrap();
+
+    assert_eq!(summary.transport_errors, 0);
+    assert!(summary.completed > 0);
+    assert_eq!(
+        summary.status_codes.get("200").copied().unwrap_or(0),
+        summary.completed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cookie_jar_returns_the_session_cookie() {
+    COOKIE_HITS.store(0, Ordering::Relaxed);
+    let addr = spawn_server().await;
+    let mut cfg = config(addr, Mode::Closed { concurrency: 2 });
+    cfg.uri = format!("http://{addr}/cookie").parse().unwrap();
+    cfg.cookies = Some(Arc::new(CookieJar::default()));
+    cfg.duration = Duration::from_millis(500);
+    let deadline = Instant::now() + Duration::from_millis(500);
+
+    let summary = engine::run(Arc::new(cfg), deadline, None).await.unwrap();
+
+    assert_eq!(summary.transport_errors, 0);
+    assert!(
+        COOKIE_HITS.load(Ordering::Relaxed) > 0,
+        "the server never saw the stored cookie"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http2_prior_knowledge_works_against_h2c() {
+    let addr = spawn_server().await;
+    let mut cfg = config(addr, Mode::Closed { concurrency: 2 });
+    cfg.http2_only = true;
+    cfg.duration = Duration::from_millis(300);
+    let deadline = Instant::now() + Duration::from_millis(300);
+
+    let summary = engine::run(Arc::new(cfg), deadline, None).await.unwrap();
+
+    assert_eq!(summary.transport_errors, 0);
+    assert!(summary.completed > 0);
+    assert_eq!(
+        summary.status_codes.get("200").copied().unwrap_or(0),
+        summary.completed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scenario_runs_weighted_steps_and_renders_data() {
+    let addr = spawn_server().await;
+    let dir = std::env::temp_dir().join(format!("laost-scenario-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("data.csv"), "id\n42\n43\n").unwrap();
+    let scenario = dir.join("scenario.json");
+    std::fs::write(
+        &scenario,
+        r#"{
+            "name": "mixed",
+            "warmup": "150ms",
+            "ramp": [{"duration": "1s", "rps": 80}],
+            "data": "data.csv",
+            "steps": [
+                {"name": "home", "path": "/", "weight": 1},
+                {"name": "item", "path": "/item/{id}", "weight": 2}
+            ]
+        }"#,
+    )
+    .unwrap();
+
+    let target_url = format!("http://{addr}/");
+    let cli = Cli::parse_from([
+        "laost",
+        &target_url,
+        "--rate",
+        "80",
+        "--scenario",
+        scenario.to_str().unwrap(),
+    ]);
+    let target = guard::validate(&target_url).unwrap();
+    let cfg = Arc::new(Config::from_cli(&cli, &target).unwrap());
+    assert_eq!(cfg.duration, Duration::from_secs(1));
+
+    let summary = engine::run(cfg, Instant::now(), None).await.unwrap();
+
+    assert_eq!(summary.transport_errors, 0);
+    assert_eq!(summary.steps.len(), 2, "per-step stats missing");
+    assert!(summary.steps[0].completed > 0, "home step never ran");
+    assert!(summary.steps[1].completed > 0, "item step never ran");
+    assert_eq!(summary.steps[1].errors, 0);
+    assert_eq!(
+        summary.status_codes.get("200").copied().unwrap_or(0),
+        summary.completed
+    );
+    let last = summary.timeline.last().expect("timeline is empty");
+    assert!(last.second > 0.9, "tail sample missing: {}", last.second);
+    std::fs::remove_dir_all(&dir).ok();
+}

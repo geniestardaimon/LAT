@@ -1,0 +1,510 @@
+use std::fs::{create_dir_all, OpenOptions};
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::engine::Config;
+use crate::guard::Target;
+use crate::metrics::Summary;
+
+pub fn print_text(target: &Target, cfg: &Config, summary: &Summary) {
+    let latency = &summary.latency_ms;
+    let ttfb = &summary.ttfb_ms;
+
+    println!();
+    println!(
+        "LAoST {} - authorized load analysis",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("target      {}", target.url);
+    println!("mode        {}", cfg.mode_label());
+    println!("manifest    {}", &manifest(target, cfg).config_sha256[..12]);
+    println!("elapsed     {:.2}s", summary.elapsed_s);
+    println!();
+    println!(
+        "requests    {} attempted, {} completed, {} ok",
+        summary.attempted, summary.completed, summary.ok
+    );
+    println!("errors      {} transport/timeout", summary.transport_errors);
+    println!("rate        {:.1} req/s", summary.rps);
+    println!("throughput  {}", throughput_label(summary.throughput_mib_s));
+    if summary.dropped > 0 {
+        println!(
+            "dropped     {} scheduled requests (queue full)",
+            summary.dropped
+        );
+    }
+    println!();
+    println!(
+        "latency ms  p50 {:.2}  p90 {:.2}  p99 {:.2}  p99.9 {:.2}",
+        latency.p50, latency.p90, latency.p99, latency.p999
+    );
+    println!(
+        "            min {:.2}  mean {:.2}  stdev {:.2}  max {:.2}",
+        latency.min, latency.mean, latency.stdev, latency.max
+    );
+    if ttfb.p50 > 0.0 {
+        println!(
+            "ttfb ms     p50 {:.2}  p90 {:.2}  p99 {:.2}  p99.9 {:.2}",
+            ttfb.p50, ttfb.p90, ttfb.p99, ttfb.p999
+        );
+    }
+    if summary.queue_ms.p50 > 0.0 {
+        let corrected = &summary.corrected_ms;
+        println!(
+            "corrected   p50 {:.2}  p90 {:.2}  p99 {:.2}  p99.9 {:.2}   (queue wait p50 {:.2} ms)",
+            corrected.p50, corrected.p90, corrected.p99, corrected.p999, summary.queue_ms.p50
+        );
+    }
+    if !summary.status_codes.is_empty() {
+        let codes: Vec<String> = summary
+            .status_codes
+            .iter()
+            .map(|(code, count)| format!("{code}={count}"))
+            .collect();
+        println!("status      {}", codes.join("  "));
+    }
+    if !summary.steps.is_empty() {
+        println!();
+        println!(
+            "steps       {:>8} {:>7} {:>7} {:>8} {:>8}  name",
+            "reqs", "errs", "rps", "p50", "p99"
+        );
+        for step in &summary.steps {
+            println!(
+                "            {:>8} {:>7} {:>7.1} {:>8.2} {:>8.2}  {}",
+                step.completed,
+                step.errors,
+                step.rps,
+                step.latency_ms.p50,
+                step.latency_ms.p99,
+                step.name
+            );
+        }
+    }
+    println!();
+}
+
+fn throughput_label(mib_per_second: f64) -> String {
+    if mib_per_second >= 1.0 {
+        format!("{mib_per_second:.2} MiB/s")
+    } else if mib_per_second * 1024.0 >= 1.0 {
+        format!("{:.1} KiB/s", mib_per_second * 1024.0)
+    } else {
+        format!("{:.0} B/s", mib_per_second * 1_048_576.0)
+    }
+}
+
+#[derive(Serialize)]
+struct JsonReport<'a> {
+    tool: &'static str,
+    version: &'static str,
+    target: &'a str,
+    mode: &'a str,
+    started_unix: u64,
+    manifest: Manifest,
+    summary: &'a Summary,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Manifest {
+    pub tool: &'static str,
+    pub version: &'static str,
+    pub config_sha256: String,
+    pub started_unix: u64,
+}
+
+#[derive(Serialize)]
+struct Fingerprint<'a> {
+    target: &'a str,
+    mode: String,
+    method: String,
+    duration_ms: u64,
+    timeout_ms: u64,
+    http2: bool,
+    header_names: Vec<&'a str>,
+    body_len: usize,
+    scenario: Option<(String, usize)>,
+    proxy: bool,
+    auth: bool,
+    cookie_jar: bool,
+    pinned_addrs: usize,
+}
+
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn manifest(target: &Target, cfg: &Config) -> Manifest {
+    let fingerprint = Fingerprint {
+        target: target.url.as_str(),
+        mode: cfg.mode_label(),
+        method: cfg.method.to_string(),
+        duration_ms: cfg.duration.as_millis().min(u64::MAX as u128) as u64,
+        timeout_ms: cfg.timeout.as_millis().min(u64::MAX as u128) as u64,
+        http2: cfg.http2_only,
+        header_names: cfg.headers.iter().map(|(name, _)| name.as_str()).collect(),
+        body_len: cfg.body.len(),
+        scenario: cfg
+            .plan
+            .as_ref()
+            .map(|plan| (plan.name.clone(), plan.steps.len())),
+        proxy: cfg.proxy.is_some(),
+        auth: cfg.auth.is_some(),
+        cookie_jar: cfg.cookies.is_some(),
+        pinned_addrs: cfg.pinned.len(),
+    };
+    let bytes = serde_json::to_vec(&fingerprint).unwrap_or_default();
+    let digest = Sha256::digest(&bytes);
+    let config_sha256 = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Manifest {
+        tool: "laost",
+        version: env!("CARGO_PKG_VERSION"),
+        config_sha256,
+        started_unix: unix_now(),
+    }
+}
+
+pub fn write_json(path: &str, target: &Target, cfg: &Config, summary: &Summary) -> Result<()> {
+    let mode = cfg.mode_label();
+    let manifest = manifest(target, cfg);
+    let report = JsonReport {
+        tool: "laost",
+        version: env!("CARGO_PKG_VERSION"),
+        target: target.url.as_str(),
+        mode: &mode,
+        started_unix: manifest.started_unix,
+        manifest,
+        summary,
+    };
+    let json = serde_json::to_string_pretty(&report)?;
+
+    if path == "-" {
+        println!("{json}");
+    } else {
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            if !parent.as_os_str().is_empty() {
+                create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(path, json)
+            .with_context(|| format!("could not write the JSON report to {path}"))?;
+    }
+    Ok(())
+}
+
+pub fn write_csv(path: &str, summary: &Summary) -> Result<()> {
+    let mut csv = String::from(
+        "second,completed,rps,errors,p50_ms,p99_ms,corrected_p50_ms,corrected_p99_ms\n",
+    );
+    for sample in &summary.timeline {
+        csv.push_str(&format!(
+            "{:.1},{},{:.1},{},{:.3},{:.3},{:.3},{:.3}\n",
+            sample.second,
+            sample.completed,
+            sample.rps,
+            sample.errors,
+            sample.p50_ms,
+            sample.p99_ms,
+            sample.corrected_p50_ms,
+            sample.corrected_p99_ms
+        ));
+    }
+
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, csv).with_context(|| format!("could not write the CSV timeline to {path}"))
+}
+
+fn esc(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+const HTML_STYLE: &str = r#"
+body { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #1d2129; background: #fafbfc; }
+h1 { font-size: 1.4rem; margin-bottom: .2rem; }
+h2 { font-size: 1rem; margin-top: 2rem; border-bottom: 1px solid #d0d7de; padding-bottom: .3rem; }
+.muted { color: #57606a; }
+.cards { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 1rem; }
+.card { background: #fff; border: 1px solid #d0d7de; border-radius: 6px; padding: .8rem 1rem; min-width: 140px; }
+.card .value { font-size: 1.5rem; font-weight: 600; }
+table { border-collapse: collapse; width: 100%; margin-top: .6rem; background: #fff; }
+th, td { border: 1px solid #d0d7de; padding: .35rem .55rem; text-align: right; }
+th:last-child, td:last-child { text-align: left; }
+thead th { background: #f6f8fa; }
+.bad { color: #cf222e; }
+footer { margin-top: 2rem; font-size: .8rem; color: #57606a; }
+"#;
+
+pub fn write_html(path: &str, target: &Target, cfg: &Config, summary: &Summary) -> Result<()> {
+    let manifest = manifest(target, cfg);
+    let latency = &summary.latency_ms;
+    let ttfb = &summary.ttfb_ms;
+    let corrected = &summary.corrected_ms;
+
+    let mut html = String::with_capacity(16 * 1024);
+    html.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
+    html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    html.push_str(&format!(
+        "<title>LAoST report - {}</title>\n<style>{HTML_STYLE}</style>\n</head>\n<body>\n",
+        esc(target.url.as_str())
+    ));
+    html.push_str(&format!(
+        "<h1>LAoST {} - authorized load analysis</h1>\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+    html.push_str(&format!(
+        "<p class=\"muted\">{} &middot; {} &middot; {} &middot; manifest {}</p>\n",
+        esc(target.url.as_str()),
+        esc(&cfg.mode_label()),
+        esc(cfg.protocol_label()),
+        &manifest.config_sha256[..12]
+    ));
+
+    html.push_str("<div class=\"cards\">\n");
+    for (label, value) in [
+        ("requests", summary.completed.to_string()),
+        ("rate", format!("{:.1} req/s", summary.rps)),
+        ("errors", summary.transport_errors.to_string()),
+        ("p50", format!("{:.2} ms", latency.p50)),
+        ("p99", format!("{:.2} ms", latency.p99)),
+        ("p99.9", format!("{:.2} ms", latency.p999)),
+        (
+            "throughput",
+            format!("{:.2} MiB/s", summary.throughput_mib_s),
+        ),
+        ("elapsed", format!("{:.2} s", summary.elapsed_s)),
+    ] {
+        html.push_str(&format!(
+            "<div class=\"card\"><div class=\"muted\">{label}</div><div class=\"value\">{value}</div></div>\n"
+        ));
+    }
+    html.push_str("</div>\n");
+
+    html.push_str("<h2>Latency</h2>\n<table>\n<thead><tr><th>series</th><th>p50</th><th>p90</th><th>p99</th><th>p99.9</th><th>min</th><th>mean</th><th>max</th></tr></thead>\n<tbody>\n");
+    for (label, series) in [
+        ("total", latency),
+        ("ttfb", ttfb),
+        ("corrected", corrected),
+        ("queue", &summary.queue_ms),
+    ] {
+        html.push_str(&format!(
+            "<tr><td>{label}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td></tr>\n",
+            series.p50, series.p90, series.p99, series.p999, series.min, series.mean, series.max
+        ));
+    }
+    html.push_str("</tbody>\n</table>\n");
+
+    if !summary.status_codes.is_empty() {
+        html.push_str("<h2>Status codes</h2>\n<table>\n<thead><tr><th>code</th><th>count</th></tr></thead>\n<tbody>\n");
+        for (code, count) in &summary.status_codes {
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{count}</td></tr>\n",
+                esc(code)
+            ));
+        }
+        html.push_str("</tbody>\n</table>\n");
+    }
+
+    if !summary.steps.is_empty() {
+        html.push_str("<h2>Steps</h2>\n<table>\n<thead><tr><th>requests</th><th>errors</th><th>rps</th><th>p50</th><th>p99</th><th>step</th></tr></thead>\n<tbody>\n");
+        for step in &summary.steps {
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{:.1}</td><td>{:.2}</td><td>{:.2}</td><td>{}</td></tr>\n",
+                step.completed,
+                step.errors,
+                step.rps,
+                step.latency_ms.p50,
+                step.latency_ms.p99,
+                esc(&step.name)
+            ));
+        }
+        html.push_str("</tbody>\n</table>\n");
+    }
+
+    if !summary.timeline.is_empty() {
+        html.push_str("<h2>Timeline</h2>\n<table>\n<thead><tr><th>second</th><th>rps</th><th>p50</th><th>p99</th><th>corrected p99</th><th>errors</th></tr></thead>\n<tbody>\n");
+        for sample in summary.timeline.iter().take(5000) {
+            html.push_str(&format!(
+                "<tr><td>{:.1}</td><td>{:.1}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td><td>{}</td></tr>\n",
+                sample.second,
+                sample.rps,
+                sample.p50_ms,
+                sample.p99_ms,
+                sample.corrected_p99_ms,
+                sample.errors
+            ));
+        }
+        html.push_str("</tbody>\n</table>\n");
+    }
+
+    html.push_str(&format!(
+        "<footer>LAoST {} &middot; manifest {} &middot; generated from a single measured run. Percentiles are HDR histogram quantiles.</footer>\n</body>\n</html>\n",
+        env!("CARGO_PKG_VERSION"),
+        manifest.config_sha256
+    ));
+
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, html)
+        .with_context(|| format!("could not write the HTML report to {path}"))?;
+    Ok(())
+}
+
+pub fn compare_baseline(path: &str, summary: &Summary) -> Result<Vec<String>> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("could not read the baseline {path}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&raw).with_context(|| format!("baseline {path} is not valid JSON"))?;
+    let base = value
+        .get("summary")
+        .ok_or_else(|| anyhow::anyhow!("baseline {path} has no summary object"))?;
+
+    let number = |key: &str| base.get(key).and_then(serde_json::Value::as_f64);
+    let nested = |outer: &str, inner: &str| {
+        base.get(outer)
+            .and_then(|value| value.get(inner))
+            .and_then(serde_json::Value::as_f64)
+    };
+    let base_rps = number("rps").unwrap_or(0.0);
+    let base_p50 = nested("latency_ms", "p50").unwrap_or(0.0);
+    let base_p99 = nested("latency_ms", "p99").unwrap_or(0.0);
+    let base_errors = number("transport_errors").unwrap_or(0.0);
+
+    let delta = |now: f64, base: f64| {
+        if base.abs() < f64::EPSILON {
+            "n/a".to_owned()
+        } else {
+            format!("{:+.1}%", (now - base) / base * 100.0)
+        }
+    };
+
+    let tool = value
+        .get("tool")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    let version = value
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("?");
+
+    Ok(vec![
+        format!("baseline    {path} (tool {tool} {version})"),
+        format!(
+            "rps         {base_rps:.1} -> {:.1} ({})",
+            summary.rps,
+            delta(summary.rps, base_rps)
+        ),
+        format!(
+            "p50 ms      {base_p50:.2} -> {:.2} ({})",
+            summary.latency_ms.p50,
+            delta(summary.latency_ms.p50, base_p50)
+        ),
+        format!(
+            "p99 ms      {base_p99:.2} -> {:.2} ({})",
+            summary.latency_ms.p99,
+            delta(summary.latency_ms.p99, base_p99)
+        ),
+        format!(
+            "errors      {base_errors:.0} -> {} ({:+.0})",
+            summary.transport_errors,
+            summary.transport_errors as f64 - base_errors
+        ),
+    ])
+}
+
+fn runs_log_path() -> PathBuf {
+    crate::paths::data_dir().join("runs.log")
+}
+
+fn append_run(line: &str) -> Result<()> {
+    let path = runs_log_path();
+    if let Some(parent) = path.parent() {
+        create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    writeln!(file, "{line}")?;
+    Ok(())
+}
+
+pub fn log_run_start(target: &Target, cfg: &Config) -> Result<()> {
+    append_run(&format!(
+        "{} start target={} mode={} duration={:?}",
+        crate::timefmt::format_rfc3339(SystemTime::now()),
+        target.url,
+        cfg.mode_label(),
+        cfg.duration
+    ))
+}
+
+pub fn log_run_end(target: &Target, summary: &Summary) -> Result<()> {
+    append_run(&format!(
+        "{} end   target={} rps={:.1} p50={:.2}ms p99={:.2}ms errors={}",
+        crate::timefmt::format_rfc3339(SystemTime::now()),
+        target.url,
+        summary.rps,
+        summary.latency_ms.p50,
+        summary.latency_ms.p99,
+        summary.transport_errors
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_escapes_user_controlled_text() {
+        let escaped = esc("<script>alert('x')</script> & \"q\"");
+        assert!(!escaped.contains("<script>"));
+        assert!(escaped.contains("&lt;script&gt;"));
+        assert!(escaped.contains("&#39;"));
+        assert!(escaped.contains("&amp;"));
+    }
+
+    #[test]
+    fn baseline_comparison_reports_deltas() {
+        let dir = std::env::temp_dir().join(format!("laost-baseline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("baseline.json");
+        let raw = serde_json::json!({
+            "tool": "laost",
+            "version": "0.7.0",
+            "summary": {
+                "rps": 100.0,
+                "transport_errors": 2,
+                "latency_ms": { "p50": 1.0, "p99": 2.0 }
+            }
+        });
+        std::fs::write(&path, raw.to_string()).unwrap();
+
+        let mut summary = Summary::empty();
+        summary.rps = 150.0;
+        summary.transport_errors = 0;
+        summary.latency_ms.p50 = 0.8;
+        summary.latency_ms.p99 = 2.5;
+
+        let lines = compare_baseline(path.to_str().unwrap(), &summary).unwrap();
+        assert!(lines[1].contains("100.0 -> 150.0"));
+        assert!(lines[1].contains("+50.0%"));
+        assert!(lines[4].contains("2 -> 0"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

@@ -1,0 +1,158 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use clap::Parser;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "laost",
+    version,
+    about = "LAoST - authorized load analysis. Measures, never crashes."
+)]
+pub struct Cli {
+    /// Target URL (http or https); omit it (or pass "tui") to open the interactive setup.
+    /// Local addresses run directly; public hosts need confirmation.
+    pub target: Option<String>,
+
+    /// Closed-loop mode: number of concurrent connections.
+    #[arg(short = 'c', long, default_value_t = 10)]
+    pub concurrency: usize,
+
+    /// Open-loop mode: target requests per second.
+    #[arg(short = 'r', long)]
+    pub rate: Option<u64>,
+
+    /// Workers used to execute open-loop requests.
+    #[arg(long, default_value_t = 64)]
+    pub workers: usize,
+
+    /// Test duration, e.g. 10s, 500ms, 1m.
+    #[arg(short = 'd', long, default_value = "10s", value_parser = parse_duration)]
+    pub duration: Duration,
+
+    /// Declarative scenario JSON: weighted steps, ramp stages, think time, CSV data.
+    #[arg(long, value_name = "PATH")]
+    pub scenario: Option<PathBuf>,
+
+    /// HTTP method.
+    #[arg(short = 'm', long, default_value = "GET")]
+    pub method: String,
+
+    /// Extra header, repeatable: -H "Accept: */*".
+    #[arg(short = 'H', long = "header", value_name = "NAME: VALUE")]
+    pub headers: Vec<String>,
+
+    /// Request body.
+    #[arg(short = 'b', long)]
+    pub body: Option<String>,
+
+    /// Per-request timeout in seconds.
+    #[arg(long, default_value_t = 10)]
+    pub timeout: u64,
+
+    /// Force HTTP/2 (prior knowledge on http://, ALPN on https://).
+    /// Without it, HTTPS negotiates h2 or http/1.1 through ALPN.
+    #[arg(long)]
+    pub http2: bool,
+
+    /// Route traffic through an HTTP CONNECT proxy, e.g. http://user:pass@127.0.0.1:8080.
+    #[arg(long, value_name = "URL")]
+    pub proxy: Option<String>,
+
+    /// Disable TLS certificate verification. Only for controlled test targets.
+    #[arg(long)]
+    pub insecure: bool,
+
+    /// Extra PEM root certificate(s) to trust.
+    #[arg(long, value_name = "PATH")]
+    pub ca_cert: Option<PathBuf>,
+
+    /// PEM client certificate for mutual TLS.
+    #[arg(long, value_name = "PATH", requires = "client_key")]
+    pub client_cert: Option<PathBuf>,
+
+    /// PEM private key for mutual TLS.
+    #[arg(long, value_name = "PATH", requires = "client_cert")]
+    pub client_key: Option<PathBuf>,
+
+    /// Keep cookies set by the target for the rest of the run.
+    #[arg(long)]
+    pub cookie_jar: bool,
+
+    /// Send an Authorization: Bearer <token> header.
+    #[arg(long, value_name = "TOKEN", conflicts_with = "basic")]
+    pub bearer: Option<String>,
+
+    /// Send an Authorization: Basic header derived from USER:PASS.
+    #[arg(long, value_name = "USER:PASS", conflicts_with = "bearer")]
+    pub basic: Option<String>,
+
+    /// Write the final report as JSON to this path ("-" for stdout).
+    #[arg(long, value_name = "PATH")]
+    pub json: Option<String>,
+
+    /// Write the one-second timeline as CSV to this path.
+    #[arg(long, value_name = "PATH")]
+    pub csv: Option<String>,
+
+    /// Stream one JSON event per line to this file.
+    #[arg(long, value_name = "PATH")]
+    pub ndjson: Option<String>,
+
+    /// Write a self-contained HTML report to this path.
+    #[arg(long, value_name = "PATH")]
+    pub html: Option<String>,
+
+    /// Compare this run against a previous JSON report.
+    #[arg(long, value_name = "PATH")]
+    pub baseline: Option<String>,
+
+    /// Serve live Prometheus metrics on ADDR (loopback only), e.g. 127.0.0.1:9100.
+    #[arg(long, value_name = "ADDR")]
+    pub prometheus: Option<std::net::SocketAddr>,
+
+    /// Print shell completions to stdout and exit.
+    #[arg(long, value_name = "SHELL")]
+    pub completions: Option<clap_complete::Shell>,
+
+    /// Print a man page to stdout and exit.
+    #[arg(long)]
+    pub man: bool,
+
+    /// Split the run across this many local processes and merge exact percentiles.
+    #[arg(long, default_value_t = 1, value_name = "N")]
+    pub shards: usize,
+
+    /// Internal: index of this shard process.
+    #[arg(long, hide = true)]
+    pub shard_index: Option<usize>,
+
+    /// Internal: total number of shard processes.
+    #[arg(long, hide = true)]
+    pub shard_total: Option<usize>,
+
+    /// Internal: where this shard writes its histogram report.
+    #[arg(long, hide = true, value_name = "PATH")]
+    pub shard_out: Option<PathBuf>,
+
+    /// Lift the built-in rate/concurrency/duration ceilings (ownership confirmation still applies).
+    #[arg(long)]
+    pub unlimited: bool,
+
+    /// Skip the interactive host confirmation. Only for authorized automation.
+    #[arg(long)]
+    pub assume_authorized: bool,
+
+    /// Disable the live dashboard and print only the final report.
+    #[arg(long)]
+    pub no_tui: bool,
+
+    /// Fail with exit code 2 when a metric breaches the limit, e.g. --fail-on p99=500ms
+    /// or --fail-on error-rate=1%. Repeatable.
+    #[arg(long = "fail-on", value_name = "METRIC=LIMIT")]
+    pub fail_on: Vec<String>,
+}
+
+fn parse_duration(raw: &str) -> Result<Duration, String> {
+    crate::timefmt::parse(raw)
+}
