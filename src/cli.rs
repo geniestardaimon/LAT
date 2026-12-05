@@ -60,6 +60,12 @@ pub struct Cli {
     #[arg(long)]
     pub http2: bool,
 
+    #[arg(long, conflicts_with = "http2")]
+    pub no_http2: bool,
+
+    #[arg(long, conflicts_with = "cookie_jar")]
+    pub no_cookie_jar: bool,
+
     /// Route traffic through an HTTP CONNECT proxy, e.g. http://user:pass@127.0.0.1:8080.
     #[arg(long, value_name = "URL")]
     pub proxy: Option<String>,

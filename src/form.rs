@@ -180,6 +180,8 @@ impl FormData {
             no_tui: true,
             fail_on: split_headers(&self.fail_on),
             http2: self.http2,
+            no_http2: false,
+            no_cookie_jar: false,
             proxy: non_empty(&self.proxy),
             insecure: self.insecure,
             ca_cert: non_empty(&self.ca_cert).map(PathBuf::from),
@@ -717,5 +719,126 @@ mod config_tests {
         assert_eq!(profiles.version, 1);
         assert!(profiles.profiles.contains_key("old"));
         std::fs::remove_file(path).ok();
+    }
+}
+impl FormData {
+    pub fn apply_with(&self, cli: &mut Cli, explicit: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+        if self.unlimited || self.insecure {
+            anyhow::bail!(
+                "config file cannot enable unlimited or insecure; pass the flags on the command line"
+            );
+        }
+        if !explicit("target") && cli.target.is_none() && !self.target.trim().is_empty() {
+            cli.target = Some(self.target.trim().to_owned());
+        }
+        if !explicit("rate") && self.mode == RunMode::Open && cli.rate.is_none() {
+            cli.rate = Some(self.rate.max(1));
+        }
+        if !explicit("concurrency") {
+            cli.concurrency = self.concurrency.max(1);
+        }
+        if !explicit("workers") {
+            cli.workers = self.workers.max(1);
+        }
+        if !explicit("duration") {
+            cli.duration = Duration::from_secs(self.duration_s);
+        }
+        if !explicit("method") && !self.method.trim().is_empty() {
+            cli.method = self.method.trim().to_owned();
+        }
+        if !explicit("headers") {
+            cli.headers = self.headers_list();
+        }
+        if !explicit("body") {
+            cli.body = (!self.body.is_empty()).then(|| self.body.clone());
+        }
+        if !explicit("timeout") {
+            cli.timeout = self.timeout_s.max(1);
+        }
+        if !explicit("json") {
+            cli.json = non_empty(&self.json_path);
+        }
+        if !explicit("csv") {
+            cli.csv = non_empty(&self.csv_path);
+        }
+        if !explicit("html") {
+            cli.html = non_empty(&self.html_path);
+        }
+        if !explicit("baseline") {
+            cli.baseline = non_empty(&self.baseline);
+        }
+        if !explicit("scenario") {
+            cli.scenario = non_empty(&self.scenario).map(PathBuf::from);
+        }
+        if explicit("no_http2") {
+            cli.http2 = false;
+        } else if !explicit("http2") && self.http2 {
+            cli.http2 = true;
+        }
+        if explicit("no_cookie_jar") {
+            cli.cookie_jar = false;
+        } else if !explicit("cookie_jar") && self.cookie_jar {
+            cli.cookie_jar = true;
+        }
+        if !explicit("proxy") {
+            cli.proxy = non_empty(&self.proxy);
+        }
+        if !explicit("ca_cert") {
+            cli.ca_cert = non_empty(&self.ca_cert).map(PathBuf::from);
+        }
+        if !explicit("client_cert") {
+            cli.client_cert = non_empty(&self.client_cert).map(PathBuf::from);
+        }
+        if !explicit("client_key") {
+            cli.client_key = non_empty(&self.client_key).map(PathBuf::from);
+        }
+        if !explicit("bearer") {
+            cli.bearer = non_empty(&self.bearer);
+        }
+        if !explicit("basic") {
+            cli.basic = non_empty(&self.basic);
+        }
+        if !explicit("fail_on") {
+            cli.fail_on = split_headers(&self.fail_on);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod apply_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn explicit_cli_wins_over_config() {
+        let mut cli = Cli::try_parse_from(["lat", "-c", "10"]).unwrap();
+        let data = FormData {
+            concurrency: 50,
+            ..FormData::default()
+        };
+        data.apply_with(&mut cli, |id| id == "concurrency").unwrap();
+        assert_eq!(cli.concurrency, 10);
+    }
+
+    #[test]
+    fn config_values_apply_when_not_explicit() {
+        let mut cli = Cli::try_parse_from(["lat"]).unwrap();
+        let data = FormData {
+            concurrency: 50,
+            ..FormData::default()
+        };
+        data.apply_with(&mut cli, |_| false).unwrap();
+        assert_eq!(cli.concurrency, 50);
+    }
+
+    #[test]
+    fn config_cannot_enable_safety_switches() {
+        let mut cli = Cli::try_parse_from(["lat"]).unwrap();
+        let data = FormData {
+            unlimited: true,
+            ..FormData::default()
+        };
+        assert!(data.apply_with(&mut cli, |_| false).is_err());
     }
 }

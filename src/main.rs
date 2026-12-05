@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use clap::Parser;
+use clap::FromArgMatches;
 
 use lat::{cli::Cli, engine, form, guard, report, threshold, tui};
 
@@ -31,9 +31,19 @@ async fn run() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let mut cli = Cli::parse();
+    let matches = <Cli as clap::CommandFactory>::command().get_matches();
+    let mut cli = Cli::from_arg_matches(&matches)?;
     if let Some(path) = cli.config.clone() {
-        form::load_config(&path)?.apply_to_cli(&mut cli);
+        let config = form::load_config(&path)?;
+        config.apply_with(&mut cli, |id| {
+            matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
+        })?;
+    }
+    if cli.no_http2 {
+        cli.http2 = false;
+    }
+    if cli.no_cookie_jar {
+        cli.cookie_jar = false;
     }
 
     if let Some(shell) = cli.completions {
@@ -81,13 +91,12 @@ async fn run() -> Result<ExitCode> {
     let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
     let _ = report::log_run_start(&target, &cfg);
 
-    let deadline = Instant::now()
-        + cfg.duration
-        + cfg
-            .plan
-            .as_ref()
-            .map(|plan| plan.warmup)
-            .unwrap_or_default();
+    let warmup = cfg
+        .plan
+        .as_ref()
+        .map(|plan| plan.warmup)
+        .unwrap_or_default();
+    let deadline = checked_deadline(cfg.duration, warmup)?;
     let interactive = !cli.no_tui && std::io::stdout().is_terminal();
     let mut interrupted = false;
 
@@ -323,7 +332,9 @@ async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
     guard::enforce_caps(&cli)?;
     guard::authorize(&target, authorized)?;
     let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
-    let deadline = Instant::now() + cfg.duration;
+    let deadline = Instant::now()
+        .checked_add(cfg.duration)
+        .context("duration is too large")?;
     let data = engine::run_data(cfg, deadline, None, true).await?;
     let report = lat::shard::ShardReport::from_parts(
         target.url.as_str(),
@@ -475,5 +486,26 @@ mod shard_tests {
         assert_eq!(back.proxy.as_deref(), Some("http://p:8080"));
         assert_eq!(back.bearer.as_deref(), Some("t"));
         assert!(back.basic.is_none());
+    }
+}
+
+fn checked_deadline(duration: std::time::Duration, warmup: std::time::Duration) -> Result<Instant> {
+    let total = duration
+        .checked_add(warmup)
+        .context("duration is too large")?;
+    Instant::now()
+        .checked_add(total)
+        .context("duration is too large")
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn rejects_unrepresentable_deadlines() {
+        assert!(checked_deadline(Duration::from_secs(u64::MAX), Duration::ZERO).is_err());
+        assert!(checked_deadline(Duration::from_secs(1), Duration::from_secs(1)).is_ok());
     }
 }
