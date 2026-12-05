@@ -50,6 +50,20 @@ Security hardening from an independent review:
 - Warn when --unlimited is combined with --assume-authorized.
 - Pin GitHub Actions to commit SHAs and publish releases as drafts, then flip them live.
 
+## 1.1.5 - 2026-12-06
+
+- Release workflow: top-level `contents: read`, the publish job keeps `contents: write`,
+  checkouts no longer persist credentials, and a `verify` job runs fmt, clippy, tests and a
+  tag<->VERSION check before assets are uploaded.
+- Reject targets whose hostname resolves to a link-local address.
+- Archive CLI, headless and sharded runs through the shared finalizer with secret redaction.
+- Cap scenario data feeds at 16 MiB and 100,000 rows.
+- Shard authorization travels in the stdin payload; removed the environment-variable bypass.
+- Enforce a single per-request deadline covering headers and body.
+- Surface Prometheus bind failures instead of running without metrics.
+- Require `--client-cert` and `--client-key` together.
+- Enforce the warmup ceiling even when a scenario has no ramp.
+
 ## 1.1.4 - 2026-12-06
 
 - Thresholds count HTTP responses with status >= 400 as errors: `error-rate` now covers

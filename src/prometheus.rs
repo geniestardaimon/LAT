@@ -1,8 +1,7 @@
 use std::convert::Infallible;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::body::Incoming;
@@ -15,10 +14,11 @@ use tokio::net::TcpListener;
 use crate::engine::LiveSink;
 use crate::metrics::Summary;
 
-pub async fn serve(addr: SocketAddr, sink: Arc<LiveSink>, token: Option<String>) -> Result<()> {
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("cannot bind the metrics endpoint to {addr}"))?;
+pub async fn serve(
+    listener: TcpListener,
+    sink: Arc<LiveSink>,
+    token: Option<String>,
+) -> Result<()> {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             continue;

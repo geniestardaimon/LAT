@@ -630,6 +630,7 @@ async fn do_request(
     row: Option<&BTreeMap<String, String>>,
 ) -> Outcome {
     let started = Instant::now();
+    let deadline = started + cfg.timeout;
     let request = match make_request(cfg, step, row) {
         Ok(request) => request,
         Err(_) => return Outcome::Failure,
@@ -647,7 +648,11 @@ async fn do_request(
         jar.store(response.headers());
     }
 
-    match tokio::time::timeout(cfg.timeout, drain_body(response.into_body())).await {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Outcome::Failure;
+    }
+    match tokio::time::timeout(remaining, drain_body(response.into_body())).await {
         Ok(Ok(bytes)) => Outcome::Success {
             status: status.as_u16(),
             latency: started.elapsed(),
@@ -902,8 +907,11 @@ pub async fn run_data(
             if !addr.ip().is_loopback() {
                 bail!("--prometheus must bind to a loopback address");
             }
+            let listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("cannot bind the metrics endpoint to {addr}"))?;
             Some(tokio::spawn(crate::prometheus::serve(
-                addr,
+                listener,
                 sink.clone(),
                 cfg.prometheus_token.clone(),
             )))

@@ -288,6 +288,7 @@ struct ShardSecrets {
     basic: Option<String>,
     headers: Vec<String>,
     body: Option<String>,
+    authorized: bool,
 }
 
 async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
@@ -295,10 +296,12 @@ async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
         .target
         .clone()
         .ok_or_else(|| anyhow::anyhow!("shard {index}/{total} has no target"))?;
-    if std::env::var("LAT_SHARD_AUTHORIZED").as_deref() == Ok("1") {
+    let mut authorized = false;
+    if std::env::var("LAT_SHARD_CHILD").as_deref() == Ok("1") {
         let mut line = String::new();
         if std::io::stdin().read_line(&mut line).is_ok() {
             if let Ok(secrets) = serde_json::from_str::<ShardSecrets>(line.trim()) {
+                authorized = secrets.authorized;
                 if cli.proxy.is_none() {
                     cli.proxy = secrets.proxy;
                 }
@@ -317,7 +320,6 @@ async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
             }
         }
     }
-    let authorized = std::env::var("LAT_SHARD_AUTHORIZED").as_deref() == Ok("1");
     let addrs: Vec<std::net::SocketAddr> = std::env::var("LAT_SHARD_ADDRS")
         .map(|raw| {
             raw.split(',')
@@ -416,7 +418,7 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
         let mut command = std::process::Command::new(executable);
         command
             .args(&args)
-            .env("LAT_SHARD_AUTHORIZED", "1")
+            .env("LAT_SHARD_CHILD", "1")
             .env("LAT_SHARD_ADDRS", pinned)
             .stdin(std::process::Stdio::piped());
         let mut child = command
@@ -429,6 +431,7 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
                 basic: cli.basic.clone(),
                 headers: cli.headers.clone(),
                 body: cli.body.clone(),
+                authorized: true,
             };
             let line = serde_json::to_string(&secrets).unwrap_or_else(|_| "{}".to_owned());
             let _ = writeln!(input, "{line}");
@@ -486,6 +489,7 @@ mod shard_tests {
             basic: None,
             headers: vec!["X-Test: yes".to_owned()],
             body: Some("ping".to_owned()),
+            authorized: true,
         };
         let line = serde_json::to_string(&secrets).unwrap();
         let back: ShardSecrets = serde_json::from_str(&line).unwrap();

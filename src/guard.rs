@@ -73,6 +73,9 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if cli.timeout == 0 {
         bail!("timeout must be at least 1 second");
     }
+    if cli.client_cert.is_some() != cli.client_key.is_some() {
+        bail!("--client-cert and --client-key must be provided together");
+    }
 
     if cli.unlimited && cli.assume_authorized {
         if !cli.acknowledge_risk {

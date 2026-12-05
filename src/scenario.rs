@@ -149,6 +149,9 @@ impl Plan {
             .map(parse_duration)
             .transpose()?
             .unwrap_or(Duration::ZERO);
+        if !cli.unlimited && warmup > MAX_DURATION {
+            bail!("warmup exceeds the default ceiling of {MAX_DURATION:?}; rerun with --unlimited");
+        }
 
         let ramp = if file.ramp.is_empty() {
             None
