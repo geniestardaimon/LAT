@@ -268,6 +268,7 @@ pub struct Config {
     pub pinned: Vec<SocketAddr>,
     pub ndjson: Option<PathBuf>,
     pub prometheus: Option<SocketAddr>,
+    pub prometheus_token: Option<String>,
 }
 
 impl Config {
@@ -332,6 +333,7 @@ impl Config {
             pinned,
             ndjson: cli.ndjson.as_ref().map(PathBuf::from),
             prometheus: cli.prometheus,
+            prometheus_token: cli.prometheus_token.clone(),
         })
     }
 
@@ -899,7 +901,11 @@ pub async fn run_data(
             if !addr.ip().is_loopback() {
                 bail!("--prometheus must bind to a loopback address");
             }
-            Some(tokio::spawn(crate::prometheus::serve(addr, sink.clone())))
+            Some(tokio::spawn(crate::prometheus::serve(
+                addr,
+                sink.clone(),
+                cfg.prometheus_token.clone(),
+            )))
         }
         None => None,
     };

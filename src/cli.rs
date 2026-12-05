@@ -148,6 +148,14 @@ pub struct Cli {
     #[arg(long)]
     pub assume_authorized: bool,
 
+    /// Repeat the risk acknowledgement when combining --unlimited with --assume-authorized.
+    #[arg(long)]
+    pub acknowledge_risk: bool,
+
+    /// Require a bearer token on the Prometheus endpoint.
+    #[arg(long, value_name = "TOKEN")]
+    pub prometheus_token: Option<String>,
+
     /// Disable the live dashboard and print only the final report.
     #[arg(long)]
     pub no_tui: bool,

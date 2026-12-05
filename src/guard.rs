@@ -72,6 +72,9 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     }
 
     if cli.unlimited && cli.assume_authorized {
+        if !cli.acknowledge_risk {
+            bail!("--unlimited with --assume-authorized requires --acknowledge-risk");
+        }
         eprintln!(
             "warning: --unlimited with --assume-authorized removes the safety ceilings and the public-target confirmation"
         );
@@ -231,6 +234,7 @@ fn is_link_local_v6(ip: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
 
     #[test]
     fn loopback_is_local() {
@@ -270,6 +274,19 @@ mod tests {
             error.to_string().contains("credentials"),
             "unexpected error: {error}"
         );
+    }
+
+    #[test]
+    fn unlimited_and_assume_require_acknowledgement() {
+        let mut cli = Cli::parse_from([
+            "lat",
+            "http://127.0.0.1/",
+            "--unlimited",
+            "--assume-authorized",
+        ]);
+        assert!(enforce_caps(&cli).is_err());
+        cli.acknowledge_risk = true;
+        assert!(enforce_caps(&cli).is_ok());
     }
 
     #[test]

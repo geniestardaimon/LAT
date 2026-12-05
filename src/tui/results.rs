@@ -172,6 +172,7 @@ mod tests {
             pinned: Vec::new(),
             ndjson: None,
             prometheus: None,
+            prometheus_token: None,
         };
         let backend = TestBackend::new(110, 34);
         let mut terminal = Terminal::new(backend).unwrap();

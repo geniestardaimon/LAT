@@ -257,6 +257,8 @@ coordinated omission hiding slow responses during overload.
 | `--ndjson PATH` | Line-delimited events for log pipelines; `{"type":"sample",...}` then a final `{"type":"summary",...}` |
 | `--html PATH` | Self-contained report with tables and no external assets or scripts |
 | `--prometheus ADDR` | Live `/metrics` on a loopback address while the run is active |
+| `--prometheus-token TOKEN` | Require an `Authorization: Bearer` token on `/metrics` |
+| `--acknowledge-risk` | Required when `--unlimited` is combined with `--assume-authorized` |
 | `--baseline PATH` | Deltas for rps, p50, p99 and errors against an earlier JSON report |
 | `--completions SHELL` / `--man` | Shell completions and a roff man page on stdout |
 

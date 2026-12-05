@@ -36,8 +36,11 @@ release tag; for high-assurance use, build from source or check the tag source.
 
 ## Residual boundaries
 
-- Sharded runs pass credentials to child processes through environment variables; other processes
-  running as the same user can read them. Run untrusted targets under a dedicated account.
-- The Prometheus listener binds to loopback only and has no authentication.
+- Sharded runs hand credentials to child processes over a stdin pipe, not through arguments or
+  the environment; children read them once at startup. Other processes running as the same user
+  can still inspect the pipe, so run untrusted targets under a dedicated account.
+- The Prometheus listener binds to loopback only. `--prometheus-token TOKEN` adds optional bearer
+  authentication to `/metrics`.
 - --unlimited combined with --assume-authorized removes every rate, concurrency and duration
-  ceiling and the public-target confirmation. Use it only for targets you control.
+  ceiling and the public-target confirmation; it now also requires --acknowledge-risk. Use it
+  only for targets you control.

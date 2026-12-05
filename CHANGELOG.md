@@ -50,6 +50,14 @@ Security hardening from an independent review:
 - Warn when --unlimited is combined with --assume-authorized.
 - Pin GitHub Actions to commit SHAs and publish releases as drafts, then flip them live.
 
+## 1.1.3 - 2026-12-05
+
+- Shard credentials travel to child processes over a stdin pipe instead of environment
+  variables, so they no longer appear in the process environment.
+- `--unlimited` combined with `--assume-authorized` now requires `--acknowledge-risk`.
+- `--prometheus-token TOKEN` optionally protects the loopback metrics endpoint with a bearer
+  token.
+
 ## 1.1.2 - 2026-12-05
 
 - Bound the accumulated parsed duration to 24 hours and guard the sum against overflow, so a

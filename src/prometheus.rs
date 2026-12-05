@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::body::Incoming;
+use hyper::header::AUTHORIZATION;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -14,7 +15,7 @@ use tokio::net::TcpListener;
 use crate::engine::LiveSink;
 use crate::metrics::Summary;
 
-pub async fn serve(addr: SocketAddr, sink: Arc<LiveSink>) -> Result<()> {
+pub async fn serve(addr: SocketAddr, sink: Arc<LiveSink>, token: Option<String>) -> Result<()> {
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot bind the metrics endpoint to {addr}"))?;
@@ -23,11 +24,13 @@ pub async fn serve(addr: SocketAddr, sink: Arc<LiveSink>) -> Result<()> {
             continue;
         };
         let sink = sink.clone();
+        let token = token.clone();
         tokio::spawn(async move {
             let io = TokioIo::new(stream);
             let service = service_fn(move |request| {
                 let sink = sink.clone();
-                async move { Ok::<_, Infallible>(respond(&sink, request)) }
+                let token = token.clone();
+                async move { Ok::<_, Infallible>(respond(&sink, request, token.as_deref())) }
             });
             let _ = hyper::server::conn::http1::Builder::new()
                 .serve_connection(io, service)
@@ -36,13 +39,35 @@ pub async fn serve(addr: SocketAddr, sink: Arc<LiveSink>) -> Result<()> {
     }
 }
 
-fn respond(sink: &LiveSink, request: Request<Incoming>) -> Response<Full<Bytes>> {
+fn respond(
+    sink: &LiveSink,
+    request: Request<Incoming>,
+    token: Option<&str>,
+) -> Response<Full<Bytes>> {
     if request.uri().path() != "/metrics" {
         return text(StatusCode::NOT_FOUND, "not found\n");
+    }
+    if token.is_some() {
+        let header = request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok());
+        if !token_matches(header, token) {
+            return text(StatusCode::UNAUTHORIZED, "unauthorized\n");
+        }
     }
     match sink.latest() {
         Some(summary) => text(StatusCode::OK, &render(&summary)),
         None => text(StatusCode::OK, "# LAT has not sampled a measurement yet\n"),
+    }
+}
+
+fn token_matches(header: Option<&str>, expected: Option<&str>) -> bool {
+    match expected {
+        None => true,
+        Some(token) => header
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .is_some_and(|value| value == token),
     }
 }
 
@@ -148,5 +173,14 @@ mod tests {
         assert!(text.contains("lat_rps 5.000000"));
         assert!(text.contains("lat_status_total{code=\"200\"} 10"));
         assert!(text.contains("lat_info{version="));
+    }
+
+    #[test]
+    fn token_matching_is_strict() {
+        assert!(token_matches(None, None));
+        assert!(token_matches(Some("Bearer secret"), Some("secret")));
+        assert!(!token_matches(Some("Bearer other"), Some("secret")));
+        assert!(!token_matches(None, Some("secret")));
+        assert!(!token_matches(Some("secret"), Some("secret")));
     }
 }

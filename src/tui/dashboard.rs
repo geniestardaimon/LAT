@@ -216,6 +216,7 @@ mod tests {
             pinned: Vec::new(),
             ndjson: None,
             prometheus: None,
+            prometheus_token: None,
         }
     }
 

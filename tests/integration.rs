@@ -98,6 +98,7 @@ fn config(addr: SocketAddr, mode: Mode) -> Config {
         pinned: Vec::new(),
         ndjson: None,
         prometheus: None,
+        prometheus_token: None,
     }
 }
 

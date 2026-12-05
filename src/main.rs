@@ -1,4 +1,4 @@
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
@@ -279,19 +279,33 @@ fn child_args(
     args
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ShardSecrets {
+    proxy: Option<String>,
+    bearer: Option<String>,
+    basic: Option<String>,
+}
+
 async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
     let raw = cli
         .target
         .clone()
         .ok_or_else(|| anyhow::anyhow!("shard {index}/{total} has no target"))?;
-    if let Ok(proxy) = std::env::var("LAT_SHARD_PROXY") {
-        cli.proxy = Some(proxy);
-    }
-    if let Ok(token) = std::env::var("LAT_SHARD_BEARER") {
-        cli.bearer = Some(token);
-    }
-    if let Ok(basic) = std::env::var("LAT_SHARD_BASIC") {
-        cli.basic = Some(basic);
+    if std::env::var("LAT_SHARD_AUTHORIZED").as_deref() == Ok("1") {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_ok() {
+            if let Ok(secrets) = serde_json::from_str::<ShardSecrets>(line.trim()) {
+                if cli.proxy.is_none() {
+                    cli.proxy = secrets.proxy;
+                }
+                if cli.bearer.is_none() {
+                    cli.bearer = secrets.bearer;
+                }
+                if cli.basic.is_none() {
+                    cli.basic = secrets.basic;
+                }
+            }
+        }
     }
     let authorized = std::env::var("LAT_SHARD_AUTHORIZED").as_deref() == Ok("1");
     let addrs: Vec<std::net::SocketAddr> = std::env::var("LAT_SHARD_ADDRS")
@@ -391,19 +405,20 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
         command
             .args(&args)
             .env("LAT_SHARD_AUTHORIZED", "1")
-            .env("LAT_SHARD_ADDRS", pinned);
-        if let Some(proxy) = &cli.proxy {
-            command.env("LAT_SHARD_PROXY", proxy);
-        }
-        if let Some(token) = &cli.bearer {
-            command.env("LAT_SHARD_BEARER", token);
-        }
-        if let Some(basic) = &cli.basic {
-            command.env("LAT_SHARD_BASIC", basic);
-        }
-        let child = command
+            .env("LAT_SHARD_ADDRS", pinned)
+            .stdin(std::process::Stdio::piped());
+        let mut child = command
             .spawn()
             .with_context(|| format!("could not start shard {index}"))?;
+        if let Some(mut input) = child.stdin.take() {
+            let secrets = ShardSecrets {
+                proxy: cli.proxy.clone(),
+                bearer: cli.bearer.clone(),
+                basic: cli.basic.clone(),
+            };
+            let line = serde_json::to_string(&secrets).unwrap_or_else(|_| "{}".to_owned());
+            let _ = writeln!(input, "{line}");
+        }
         children.push((index, child));
     }
 
@@ -442,4 +457,23 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
     }
     let _ = report::log_run_end(&target, &summary);
     Ok(report_breaches(&checks, &summary))
+}
+
+#[cfg(test)]
+mod shard_tests {
+    use super::ShardSecrets;
+
+    #[test]
+    fn shard_secrets_round_trip() {
+        let secrets = ShardSecrets {
+            proxy: Some("http://p:8080".to_owned()),
+            bearer: Some("t".to_owned()),
+            basic: None,
+        };
+        let line = serde_json::to_string(&secrets).unwrap();
+        let back: ShardSecrets = serde_json::from_str(&line).unwrap();
+        assert_eq!(back.proxy.as_deref(), Some("http://p:8080"));
+        assert_eq!(back.bearer.as_deref(), Some("t"));
+        assert!(back.basic.is_none());
+    }
 }
