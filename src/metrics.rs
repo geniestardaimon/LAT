@@ -15,6 +15,8 @@ pub struct WorkerStats {
     pub attempted: u64,
     pub completed: u64,
     pub transport_errors: u64,
+    pub http_errors: u64,
+    pub server_errors: u64,
     pub ok: u64,
     pub bytes: u64,
     pub latency_us: Histogram<u64>,
@@ -36,6 +38,8 @@ impl WorkerStats {
             attempted: 0,
             completed: 0,
             transport_errors: 0,
+            http_errors: 0,
+            server_errors: 0,
             ok: 0,
             bytes: 0,
             latency_us: new_hist(),
@@ -58,6 +62,12 @@ impl WorkerStats {
         self.attempted += 1;
         self.completed += 1;
         self.bytes += bytes;
+        if status >= 400 {
+            self.http_errors += 1;
+        }
+        if status >= 500 {
+            self.server_errors += 1;
+        }
         if (200..400).contains(&status) {
             self.ok += 1;
         }
@@ -87,6 +97,8 @@ impl WorkerStats {
         self.attempted += other.attempted;
         self.completed += other.completed;
         self.transport_errors += other.transport_errors;
+        self.http_errors += other.http_errors;
+        self.server_errors += other.server_errors;
         self.ok += other.ok;
         self.bytes += other.bytes;
         let _ = self.latency_us.add(&other.latency_us);
@@ -220,6 +232,8 @@ pub struct Summary {
     pub attempted: u64,
     pub completed: u64,
     pub transport_errors: u64,
+    pub http_errors: u64,
+    pub server_errors: u64,
     pub ok: u64,
     pub bytes: u64,
     pub elapsed_s: f64,
@@ -244,7 +258,23 @@ impl Summary {
         if self.attempted == 0 {
             0.0
         } else {
+            (self.transport_errors + self.http_errors) as f64 * 100.0 / self.attempted as f64
+        }
+    }
+
+    pub fn transport_error_rate_percent(&self) -> f64 {
+        if self.attempted == 0 {
+            0.0
+        } else {
             self.transport_errors as f64 * 100.0 / self.attempted as f64
+        }
+    }
+
+    pub fn http_error_rate_percent(&self) -> f64 {
+        if self.attempted == 0 {
+            0.0
+        } else {
+            self.http_errors as f64 * 100.0 / self.attempted as f64
         }
     }
 }
@@ -261,6 +291,8 @@ pub fn summarize(stats: WorkerStats, elapsed: Duration, dropped: u64) -> Summary
         attempted: stats.attempted,
         completed: stats.completed,
         transport_errors: stats.transport_errors,
+        http_errors: stats.http_errors,
+        server_errors: stats.server_errors,
         ok: stats.ok,
         bytes: stats.bytes,
         elapsed_s,

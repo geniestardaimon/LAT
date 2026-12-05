@@ -9,6 +9,8 @@ pub enum Metric {
     P99,
     P999,
     ErrorRate,
+    TransportErrorRate,
+    HttpErrorRate,
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +28,8 @@ impl Check {
             Metric::P99 => summary.latency_ms.p99,
             Metric::P999 => summary.latency_ms.p999,
             Metric::ErrorRate => summary.error_rate_percent(),
+            Metric::TransportErrorRate => summary.transport_error_rate_percent(),
+            Metric::HttpErrorRate => summary.http_error_rate_percent(),
         }
     }
 
@@ -36,17 +40,26 @@ impl Check {
             Metric::P99 => "p99",
             Metric::P999 => "p99.9",
             Metric::ErrorRate => "error-rate",
+            Metric::TransportErrorRate => "transport-error-rate",
+            Metric::HttpErrorRate => "http-error-rate",
         }
     }
 
     pub fn unit(&self) -> &'static str {
         match self.metric {
-            Metric::ErrorRate => "%",
+            Metric::ErrorRate | Metric::TransportErrorRate | Metric::HttpErrorRate => "%",
             _ => "ms",
         }
     }
 
     pub fn breached(&self, summary: &Summary) -> bool {
+        let rate_metric = matches!(
+            self.metric,
+            Metric::ErrorRate | Metric::TransportErrorRate | Metric::HttpErrorRate
+        );
+        if !rate_metric && summary.completed == 0 {
+            return true;
+        }
         self.actual(summary) > self.limit
     }
 
@@ -72,13 +85,19 @@ pub fn parse(raw: &str) -> Result<Check> {
         "p99" => Metric::P99,
         "p999" | "p99.9" => Metric::P999,
         "error-rate" | "error_rate" | "errors" => Metric::ErrorRate,
+        "transport-error-rate" | "transport_error_rate" => Metric::TransportErrorRate,
+        "http-error-rate" | "http_error_rate" => Metric::HttpErrorRate,
         other => {
-            bail!("unknown metric '{other}' in --fail-on; use p50, p90, p99, p99.9 or error-rate")
+            bail!("unknown metric '{other}' in --fail-on; use p50, p90, p99, p99.9, error-rate, transport-error-rate or http-error-rate")
         }
     };
 
     let value = value.trim();
-    let limit = if metric == Metric::ErrorRate {
+    let rate_metric = matches!(
+        metric,
+        Metric::ErrorRate | Metric::TransportErrorRate | Metric::HttpErrorRate
+    );
+    let limit = if rate_metric {
         let percent = value
             .strip_suffix('%')
             .with_context(|| format!("error-rate limit '{value}' must be a percentage, e.g. 1%"))?;
@@ -127,6 +146,7 @@ mod tests {
     fn summary() -> Summary {
         let mut summary = Summary::empty();
         summary.attempted = 100;
+        summary.completed = 100;
         summary.transport_errors = 2;
         summary.latency_ms.p50 = 10.0;
         summary.latency_ms.p99 = 200.0;
@@ -169,5 +189,24 @@ mod tests {
         assert_eq!(breaches.len(), 2);
         assert!(breaches.iter().any(|item| item.contains("error-rate")));
         assert!(breaches.iter().any(|item| item.contains("p99")));
+    }
+
+    #[test]
+    fn counts_http_errors_and_requires_samples() {
+        let mut summary = Summary::empty();
+        summary.attempted = 10;
+        summary.completed = 10;
+        summary.http_errors = 10;
+        let breaches = evaluate(
+            &[
+                parse("http-error-rate=1%").unwrap(),
+                parse("error-rate=1%").unwrap(),
+            ],
+            &summary,
+        );
+        assert_eq!(breaches.len(), 2);
+
+        let empty = Summary::empty();
+        assert!(parse("p99=1ms").unwrap().breached(&empty));
     }
 }

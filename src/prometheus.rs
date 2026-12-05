@@ -101,6 +101,14 @@ pub fn render(summary: &Summary) -> String {
         summary.transport_errors
     ));
     out.push_str(&format!(
+        "# HELP lat_http_errors_total HTTP responses with status >= 400.\n# TYPE lat_http_errors_total counter\nlat_http_errors_total {}\n",
+        summary.http_errors
+    ));
+    out.push_str(&format!(
+        "# HELP lat_server_errors_total HTTP responses with status >= 500.\n# TYPE lat_server_errors_total counter\nlat_server_errors_total {}\n",
+        summary.server_errors
+    ));
+    out.push_str(&format!(
         "# HELP lat_dropped_total Scheduled requests dropped because the queue was full.\n# TYPE lat_dropped_total counter\nlat_dropped_total {}\n",
         summary.dropped
     ));

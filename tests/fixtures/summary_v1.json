@@ -2,6 +2,8 @@
   "attempted": 6,
   "completed": 5,
   "transport_errors": 1,
+  "http_errors": 0,
+  "server_errors": 0,
   "ok": 5,
   "bytes": 10,
   "elapsed_s": 10.0,

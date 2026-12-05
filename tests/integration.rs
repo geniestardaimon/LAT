@@ -308,3 +308,24 @@ async fn scenario_runs_weighted_steps_and_renders_data() {
     assert!(last.second > 0.9, "tail sample missing: {}", last.second);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_errors_reach_the_error_rate_gate() {
+    let app = Router::new().route("/", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("server");
+    });
+
+    let cfg = Arc::new(config(addr, Mode::Closed { concurrency: 2 }));
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let summary = engine::run(cfg, deadline, None).await.expect("run");
+    assert!(summary.completed > 0);
+    assert!(summary.http_errors > 0);
+    assert!(lat::threshold::parse("error-rate=0%")
+        .unwrap()
+        .breached(&summary));
+}

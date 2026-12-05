@@ -30,6 +30,18 @@ pub fn print_text(target: &Target, cfg: &Config, summary: &Summary) {
         summary.attempted, summary.completed, summary.ok
     );
     println!("errors      {} transport/timeout", summary.transport_errors);
+    if summary.http_errors > 0 || summary.server_errors > 0 {
+        println!(
+            "http        {} errors, {} server (>=500)",
+            summary.http_errors, summary.server_errors
+        );
+    }
+    println!(
+        "error rate  {:.2}% (transport {:.2}%, http {:.2}%)",
+        summary.error_rate_percent(),
+        summary.transport_error_rate_percent(),
+        summary.http_error_rate_percent()
+    );
     println!("rate        {:.1} req/s", summary.rps);
     println!("throughput  {}", throughput_label(summary.throughput_mib_s));
     if summary.dropped > 0 {
@@ -280,6 +292,8 @@ pub fn write_html(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
         ("requests", summary.completed.to_string()),
         ("rate", format!("{:.1} req/s", summary.rps)),
         ("errors", summary.transport_errors.to_string()),
+        ("http errors", summary.http_errors.to_string()),
+        ("server errors", summary.server_errors.to_string()),
         ("p50", format!("{:.2} ms", latency.p50)),
         ("p99", format!("{:.2} ms", latency.p99)),
         ("p99.9", format!("{:.2} ms", latency.p999)),
