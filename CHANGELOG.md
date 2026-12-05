@@ -1,0 +1,36 @@
+# Changelog
+
+## 1.1.0 - 2026-12-05
+
+- Renamed the project to LAT (Load Analysis Tool): crate, binary and data directory use
+  `lat` and `.lat`; existing `.laost` or `.ldost` data migrates automatically on first run.
+- Configuration files: lat init [path] writes a starter lat.json; --config PATH loads
+  it with CLI > file > defaults precedence.
+- Interactive setup gained a second page (pgup/pgdn) for scenario, HTTP/2, TLS, proxy, auth,
+  cookie jar, HTML/baseline outputs and fail-on limits; profiles moved to schema v2 and strip
+  bearer/basic credentials and proxy userinfo on save.
+- Ctrl-C in plain mode prints the partial measurement and exits with code 130.
+- Closed-loop latency now records scheduler delay in queue_ms (coordinated-omission correction
+  equivalent); per-second histogram buffers are reused instead of reallocated.
+- Per-second histograms are serialized only for sharded children, so long unsharded runs keep a
+  flat memory profile.
+- Measurement contract 1.1 additions: exit 130, queue_ms semantics, sharded timeline merge.
+
+## 1.0.0 - 2026-12-05
+
+First public release (codename koala).
+
+- HTTP/1.1 and HTTP/2 load analysis with TLS/CA/mTLS, CONNECT proxy, Bearer/Basic auth,
+  cookie jar and DNS pinning.
+- Closed-loop, open-loop and multi-process sharded runs with HDR percentiles, interval and
+  cumulative latency, TTFB, coordinated-omission correction and queue wait.
+- Declarative scenarios: weighted steps, think time, CSV data feeds, stage ramps, warmup and
+  per-step statistics.
+- Evidence outputs: JSON, CSV, NDJSON, self-contained HTML, Prometheus endpoint, baseline
+  comparison and manifest hash.
+- Interactive terminal setup with profiles, run history and a live dashboard; headless mode
+  for CI.
+- Thresholds with exit code 2, secret redaction, public-target authorization gate and
+  loopback-only metrics.
+- Measurement Contract v1 covering report schemas, exit codes and on-disk paths.
+

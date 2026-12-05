@@ -1,0 +1,1192 @@
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use base64::Engine as _;
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::header::{HeaderValue, AUTHORIZATION, COOKIE, SET_COOKIE};
+use hyper::{HeaderMap, Method, Request, Uri};
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::client::legacy::connect::dns::{GaiResolver, Name};
+use hyper_util::client::legacy::connect::proxy::Tunnel;
+use hyper_util::client::legacy::connect::{Connection, HttpConnector};
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioExecutor;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls_pki_types::pem::PemObject;
+use tokio::sync::{oneshot, watch};
+use tokio::time::MissedTickBehavior;
+use tower_service::Service;
+use url::Url;
+
+use crate::cli::Cli;
+use crate::guard::Target;
+use crate::metrics::{
+    summarize, Percentiles, Sample, StepSummary, Summary, WindowStats, WorkerStats,
+};
+use crate::scenario::{self, Plan, RequestTemplate};
+use crate::shard::{encode as hist_encode, SampleBlob};
+
+use serde::Serialize;
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum StreamEvent<'a> {
+    Sample(&'a Sample),
+    Summary(&'a Summary),
+}
+
+#[derive(Default)]
+pub struct LiveSink {
+    ndjson: Mutex<Option<std::io::BufWriter<std::fs::File>>>,
+    latest: Mutex<Option<Summary>>,
+}
+
+impl LiveSink {
+    pub fn attach(&self, file: std::fs::File) {
+        if let Ok(mut guard) = self.ndjson.lock() {
+            *guard = Some(std::io::BufWriter::new(file));
+        }
+    }
+
+    pub fn publish(&self, summary: &Summary, sample: &Sample) {
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = Some(summary.clone());
+        }
+        self.append(&StreamEvent::Sample(sample));
+    }
+
+    pub fn finish(&self, summary: &Summary) {
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = Some(summary.clone());
+        }
+        self.append(&StreamEvent::Summary(summary));
+    }
+
+    pub fn latest(&self) -> Option<Summary> {
+        self.latest.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    fn append(&self, event: &StreamEvent<'_>) {
+        let Ok(mut guard) = self.ndjson.lock() else {
+            return;
+        };
+        let Some(writer) = guard.as_mut() else {
+            return;
+        };
+        use std::io::Write;
+        if serde_json::to_writer(&mut *writer, event).is_ok() {
+            let _ = writer.write_all(b"\n");
+            let _ = writer.flush();
+        }
+    }
+}
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+#[derive(Debug, Default)]
+pub struct CookieJar {
+    values: Mutex<BTreeMap<String, String>>,
+}
+
+impl CookieJar {
+    fn request_header(&self) -> Option<String> {
+        let values = self.values.lock().expect("cookie jar poisoned");
+        if values.is_empty() {
+            return None;
+        }
+        Some(
+            values
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    }
+
+    fn store(&self, headers: &HeaderMap) {
+        let mut values = self.values.lock().expect("cookie jar poisoned");
+        for value in headers.get_all(SET_COOKIE) {
+            let Ok(raw) = value.to_str() else {
+                continue;
+            };
+            let pair = raw.split(';').next().unwrap_or_default().trim();
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if value.trim().is_empty() {
+                values.remove(name);
+            } else {
+                values.insert(name.to_owned(), value.trim().to_owned());
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TlsSettings {
+    pub insecure: bool,
+    pub ca_cert: Option<PathBuf>,
+    pub client_cert: Option<PathBuf>,
+    pub client_key: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProxyConfig {
+    pub uri: Uri,
+    pub auth: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct PinnedResolver {
+    pinned: Option<Arc<Vec<SocketAddr>>>,
+}
+
+impl Service<Name> for PinnedResolver {
+    type Response = std::vec::IntoIter<SocketAddr>;
+    type Error = io::Error;
+    type Future =
+        Pin<Box<dyn Future<Output = std::result::Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(
+        &mut self,
+        _cx: &mut TaskContext<'_>,
+    ) -> Poll<std::result::Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, name: Name) -> Self::Future {
+        if let Some(addrs) = self.pinned.clone() {
+            return Box::pin(async move { Ok(addrs.as_ref().clone().into_iter()) });
+        }
+        let mut resolver = GaiResolver::new();
+        Box::pin(async move {
+            let addrs = resolver.call(name).await?;
+            Ok(addrs.collect::<Vec<_>>().into_iter())
+        })
+    }
+}
+
+type DirectConnector = HttpsConnector<HttpConnector<PinnedResolver>>;
+type ProxiedConnector = HttpsConnector<Tunnel<HttpConnector<PinnedResolver>>>;
+
+#[derive(Clone)]
+pub enum Transport {
+    Direct(DirectConnector),
+    Proxied(ProxiedConnector),
+}
+
+impl Service<Uri> for Transport {
+    type Response = <DirectConnector as Service<Uri>>::Response;
+    type Error = <DirectConnector as Service<Uri>>::Error;
+    type Future =
+        Pin<Box<dyn Future<Output = std::result::Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::result::Result<(), Self::Error>> {
+        match self {
+            Self::Direct(connector) => connector.poll_ready(cx),
+            Self::Proxied(connector) => connector.poll_ready(cx),
+        }
+    }
+
+    fn call(&mut self, dst: Uri) -> Self::Future {
+        match self {
+            Self::Direct(connector) => Box::pin(connector.call(dst)),
+            Self::Proxied(connector) => Box::pin(connector.call(dst)),
+        }
+    }
+}
+
+pub type HttpClient = Client<Transport, Full<Bytes>>;
+
+pub struct WorkerState {
+    pub stats: WorkerStats,
+    pub window: WindowStats,
+    pub steps: BTreeMap<usize, WorkerStats>,
+}
+
+impl WorkerState {
+    fn new() -> Self {
+        Self {
+            stats: WorkerStats::new(),
+            window: WindowStats::new(),
+            steps: BTreeMap::new(),
+        }
+    }
+}
+
+pub type SharedStats = Arc<Mutex<WorkerState>>;
+
+const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy)]
+pub enum Mode {
+    Closed { concurrency: usize },
+    Open { rate: u64, workers: usize },
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub uri: hyper::Uri,
+    pub method: Method,
+    pub headers: Vec<(String, String)>,
+    pub body: Bytes,
+    pub timeout: Duration,
+    pub duration: Duration,
+    pub mode: Mode,
+    pub plan: Option<Arc<Plan>>,
+    pub http2_only: bool,
+    pub tls: TlsSettings,
+    pub proxy: Option<ProxyConfig>,
+    pub auth: Option<String>,
+    pub cookies: Option<Arc<CookieJar>>,
+    pub pinned: Vec<SocketAddr>,
+    pub ndjson: Option<PathBuf>,
+    pub prometheus: Option<SocketAddr>,
+}
+
+impl Config {
+    pub fn from_cli(cli: &Cli, target: &Target) -> Result<Self> {
+        let uri: hyper::Uri = target
+            .url
+            .as_str()
+            .parse()
+            .context("target could not be converted to a request URI")?;
+        let method = Method::from_bytes(cli.method.as_bytes())
+            .with_context(|| format!("invalid HTTP method '{}'", cli.method))?;
+        let headers = parse_headers(&cli.headers)?;
+        let mode = match cli.rate {
+            Some(rate) => Mode::Open {
+                rate,
+                workers: cli.workers,
+            },
+            None => Mode::Closed {
+                concurrency: cli.concurrency,
+            },
+        };
+        let auth = build_auth(cli, &headers)?;
+        let proxy = cli.proxy.as_deref().map(parse_proxy).transpose()?;
+        let has_cookie_header = headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("cookie"));
+        let cookies =
+            (cli.cookie_jar && !has_cookie_header).then(|| Arc::new(CookieJar::default()));
+        let pinned = if proxy.is_some() {
+            Vec::new()
+        } else {
+            target.addrs.clone()
+        };
+        let plan = match &cli.scenario {
+            Some(path) => Some(Arc::new(Plan::load(path, target, cli)?)),
+            None => None,
+        };
+        let duration = plan
+            .as_ref()
+            .and_then(|plan| plan.ramp.as_ref())
+            .map(|ramp| ramp.total())
+            .unwrap_or(cli.duration);
+        Ok(Self {
+            uri,
+            method,
+            headers,
+            body: Bytes::from(cli.body.clone().unwrap_or_default()),
+            timeout: Duration::from_secs(cli.timeout.max(1)),
+            duration,
+            mode,
+            plan,
+            http2_only: cli.http2,
+            tls: TlsSettings {
+                insecure: cli.insecure,
+                ca_cert: cli.ca_cert.clone(),
+                client_cert: cli.client_cert.clone(),
+                client_key: cli.client_key.clone(),
+            },
+            proxy,
+            auth,
+            cookies,
+            pinned,
+            ndjson: cli.ndjson.as_ref().map(PathBuf::from),
+            prometheus: cli.prometheus,
+        })
+    }
+
+    pub fn mode_label(&self) -> String {
+        let base = match self.mode {
+            Mode::Closed { concurrency } => {
+                let ramp_max = self
+                    .plan
+                    .as_ref()
+                    .and_then(|plan| plan.ramp.as_ref())
+                    .map(|ramp| ramp.max_target() as usize)
+                    .unwrap_or(0);
+                if ramp_max > concurrency {
+                    format!("closed-loop, up to {ramp_max} connections")
+                } else {
+                    format!("closed-loop, {concurrency} connections")
+                }
+            }
+            Mode::Open { rate, workers } => format!("open-loop, {rate} rps, {workers} workers"),
+        };
+        match &self.plan {
+            Some(plan) => format!("{base}, scenario '{}'", plan.name),
+            None => base,
+        }
+    }
+
+    pub fn protocol_label(&self) -> &'static str {
+        if self.http2_only {
+            "http/2"
+        } else {
+            "auto (ALPN-aware)"
+        }
+    }
+}
+
+fn build_auth(cli: &Cli, headers: &[(String, String)]) -> Result<Option<String>> {
+    if headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+    {
+        return Ok(None);
+    }
+    if let Some(token) = &cli.bearer {
+        if token.trim().is_empty() {
+            bail!("--bearer needs a non-empty token");
+        }
+        return Ok(Some(format!("Bearer {}", token.trim())));
+    }
+    if let Some(credentials) = &cli.basic {
+        if !credentials.contains(':') {
+            bail!("--basic expects USER:PASS");
+        }
+        let encoded = base64::engine::general_purpose::STANDARD.encode(credentials);
+        return Ok(Some(format!("Basic {encoded}")));
+    }
+    Ok(None)
+}
+
+fn parse_proxy(raw: &str) -> Result<ProxyConfig> {
+    let url = Url::parse(raw).with_context(|| format!("'{raw}' is not a valid proxy URL"))?;
+    if url.scheme() != "http" {
+        bail!(
+            "only http:// CONNECT proxies are supported, got '{}'",
+            url.scheme()
+        );
+    }
+    let host = url.host_str().context("proxy URL has no host")?;
+    let host = match host.parse::<std::net::Ipv6Addr>() {
+        Ok(_) => format!("[{host}]"),
+        Err(_) => host.to_owned(),
+    };
+    let port = url.port_or_known_default().unwrap_or(8080);
+    let uri: Uri = format!("http://{host}:{port}")
+        .parse()
+        .context("proxy address could not be converted to a URI")?;
+    let auth = if url.username().is_empty() {
+        None
+    } else {
+        let password = url.password().unwrap_or_default();
+        let encoded = base64::engine::general_purpose::STANDARD
+            .encode(format!("{}:{password}", url.username()));
+        Some(format!("Basic {encoded}"))
+    };
+    Ok(ProxyConfig { uri, auth })
+}
+
+fn parse_headers(raw: &[String]) -> Result<Vec<(String, String)>> {
+    let mut headers = Vec::with_capacity(raw.len());
+    for header in raw {
+        let (name, value) = header
+            .split_once(':')
+            .with_context(|| format!("invalid header '{header}', expected 'Name: value'"))?;
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("invalid header '{header}': empty name");
+        }
+        headers.push((name.to_owned(), value.trim().to_owned()));
+    }
+    Ok(headers)
+}
+
+pub fn build_client(cfg: &Config) -> Result<HttpClient> {
+    let pinned = if cfg.proxy.is_some() || cfg.pinned.is_empty() {
+        None
+    } else {
+        Some(Arc::new(cfg.pinned.clone()))
+    };
+    let mut http = HttpConnector::new_with_resolver(PinnedResolver { pinned });
+    http.enforce_http(false);
+    http.set_nodelay(true);
+    http.set_connect_timeout(Some(Duration::from_secs(10)));
+
+    let transport = match &cfg.proxy {
+        Some(proxy) => {
+            let mut tunnel = Tunnel::new(proxy.uri.clone(), http);
+            if let Some(auth) = &proxy.auth {
+                let value = HeaderValue::from_str(auth).context("invalid proxy credentials")?;
+                tunnel = tunnel.with_auth(value);
+            }
+            Transport::Proxied(wrap_tls(&cfg.tls, tunnel, cfg.http2_only)?)
+        }
+        None => Transport::Direct(wrap_tls(&cfg.tls, http, cfg.http2_only)?),
+    };
+
+    Ok(Client::builder(TokioExecutor::new())
+        .pool_max_idle_per_host(256)
+        .pool_idle_timeout(Duration::from_secs(30))
+        .http2_only(cfg.http2_only)
+        .build(transport))
+}
+
+fn wrap_tls<C>(tls: &TlsSettings, connector: C, http2_only: bool) -> Result<HttpsConnector<C>>
+where
+    C: Service<Uri> + Clone + Send + 'static,
+    C::Response: Connection + hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+    C::Error: Into<BoxError>,
+    C::Future: Send + 'static,
+{
+    let builder = HttpsConnectorBuilder::new()
+        .with_tls_config(build_tls_config(tls)?)
+        .https_or_http();
+    let builder = if http2_only {
+        builder.enable_http2()
+    } else {
+        builder.enable_all_versions()
+    };
+    Ok(builder.wrap_connector(connector))
+}
+
+fn build_tls_config(tls: &TlsSettings) -> Result<rustls::ClientConfig> {
+    let mut roots = RootCertStore::empty();
+    let native = rustls_native_certs::load_native_certs();
+    for cert in native.certs {
+        let _ = roots.add(cert);
+    }
+    if let Some(path) = &tls.ca_cert {
+        for cert in CertificateDer::pem_file_iter(path)
+            .with_context(|| format!("could not open CA bundle {}", path.display()))?
+        {
+            roots
+                .add(cert.context("invalid certificate in the CA bundle")?)
+                .context("the CA bundle contains an unusable certificate")?;
+        }
+    }
+
+    let builder = if tls.insecure {
+        rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoVerifier))
+    } else {
+        rustls::ClientConfig::builder().with_root_certificates(roots)
+    };
+
+    let config = match (&tls.client_cert, &tls.client_key) {
+        (Some(cert_path), Some(key_path)) => {
+            let certs = load_certs(cert_path)?;
+            let key = load_key(key_path)?;
+            builder
+                .with_client_auth_cert(certs, key)
+                .context("client certificate and key do not form a valid pair")?
+        }
+        _ => builder.with_no_client_auth(),
+    };
+    Ok(config)
+}
+
+fn load_certs(path: &PathBuf) -> Result<Vec<CertificateDer<'static>>> {
+    CertificateDer::pem_file_iter(path)
+        .with_context(|| format!("could not open certificate {}", path.display()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .with_context(|| format!("could not parse {}", path.display()))
+}
+
+fn load_key(path: &PathBuf) -> Result<PrivateKeyDer<'static>> {
+    PrivateKeyDer::from_pem_file(path)
+        .with_context(|| format!("could not parse {}", path.display()))
+}
+
+#[derive(Debug)]
+struct NoVerifier;
+
+impl ServerCertVerifier for NoVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    #[allow(deprecated)]
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+fn make_request(
+    cfg: &Config,
+    step: Option<&RequestTemplate>,
+    row: Option<&BTreeMap<String, String>>,
+) -> Result<Request<Full<Bytes>>> {
+    let (method, uri, body) = match step {
+        Some(step) => (
+            step.method.clone(),
+            scenario::render(&step.uri, row),
+            scenario::render(&step.body, row),
+        ),
+        None => (
+            cfg.method.clone(),
+            cfg.uri.to_string(),
+            String::from_utf8_lossy(&cfg.body).into_owned(),
+        ),
+    };
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (name, value) in &cfg.headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    if let Some(step) = step {
+        for (name, value) in &step.headers {
+            builder = builder.header(name.as_str(), scenario::render(value, row));
+        }
+    }
+    if let Some(auth) = &cfg.auth {
+        builder = builder.header(AUTHORIZATION, auth);
+    }
+    if let Some(jar) = &cfg.cookies {
+        if let Some(cookie) = jar.request_header() {
+            builder = builder.header(COOKIE, cookie);
+        }
+    }
+    builder
+        .body(Full::new(Bytes::from(body)))
+        .context("rendered request is not valid")
+}
+
+enum Outcome {
+    Success {
+        status: u16,
+        latency: Duration,
+        ttfb: Duration,
+        bytes: u64,
+    },
+    Failure,
+}
+
+async fn do_request(
+    client: &HttpClient,
+    cfg: &Config,
+    step: Option<&RequestTemplate>,
+    row: Option<&BTreeMap<String, String>>,
+) -> Outcome {
+    let started = Instant::now();
+    let request = match make_request(cfg, step, row) {
+        Ok(request) => request,
+        Err(_) => return Outcome::Failure,
+    };
+    let response = tokio::time::timeout(cfg.timeout, client.request(request)).await;
+
+    let response = match response {
+        Ok(Ok(response)) => response,
+        _ => return Outcome::Failure,
+    };
+
+    let ttfb = started.elapsed();
+    let status = response.status();
+    if let Some(jar) = &cfg.cookies {
+        jar.store(response.headers());
+    }
+
+    match tokio::time::timeout(cfg.timeout, drain_body(response.into_body())).await {
+        Ok(Ok(bytes)) => Outcome::Success {
+            status: status.as_u16(),
+            latency: started.elapsed(),
+            ttfb,
+            bytes,
+        },
+        _ => Outcome::Failure,
+    }
+}
+
+async fn drain_body(mut body: Incoming) -> Result<u64, hyper::Error> {
+    let mut bytes = 0u64;
+    while let Some(frame) = body.frame().await {
+        let frame = frame?;
+        if let Some(data) = frame.data_ref() {
+            bytes += data.len() as u64;
+        }
+    }
+    Ok(bytes)
+}
+
+fn record(
+    state: &SharedStats,
+    outcome: Outcome,
+    queue_delay: Duration,
+    step: Option<usize>,
+    measured: bool,
+) {
+    if !measured {
+        return;
+    }
+    let mut state = state.lock().expect("stats mutex poisoned");
+    match outcome {
+        Outcome::Success {
+            status,
+            latency,
+            ttfb,
+            bytes,
+        } => {
+            let corrected = latency + queue_delay;
+            state
+                .stats
+                .record_success(status, latency, ttfb, bytes, corrected, queue_delay);
+            state.window.record_success(latency, corrected, queue_delay);
+            if let Some(index) = step {
+                state.steps.entry(index).or_default().record_success(
+                    status,
+                    latency,
+                    ttfb,
+                    bytes,
+                    corrected,
+                    queue_delay,
+                );
+            }
+        }
+        Outcome::Failure => {
+            state.stats.record_failure();
+            state.window.record_failure();
+            if let Some(index) = step {
+                state.steps.entry(index).or_default().record_failure();
+            }
+        }
+    }
+}
+
+fn collect_step_stats(workers: &[SharedStats], plan: &Plan) -> Vec<(String, WorkerStats)> {
+    plan.steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let mut merged = WorkerStats::new();
+            for worker in workers {
+                let state = worker.lock().expect("stats mutex poisoned");
+                if let Some(stats) = state.steps.get(&index) {
+                    merged.merge(stats.clone());
+                }
+            }
+            (step.name.clone(), merged)
+        })
+        .collect()
+}
+
+fn step_summary(name: &str, stats: &WorkerStats, elapsed: Duration) -> StepSummary {
+    let seconds = elapsed.as_secs_f64().max(1e-9);
+    StepSummary {
+        name: name.to_owned(),
+        attempted: stats.attempted,
+        completed: stats.completed,
+        errors: stats.transport_errors,
+        ok: stats.ok,
+        bytes: stats.bytes,
+        rps: stats.completed as f64 / seconds,
+        latency_ms: Percentiles::from_hist_us(&stats.latency_us),
+        ttfb_ms: Percentiles::from_hist_us(&stats.ttfb_us),
+    }
+}
+
+fn collect(workers: &[SharedStats]) -> (WorkerStats, WindowStats) {
+    let mut stats = WorkerStats::new();
+    let mut window = WindowStats::new();
+    for worker in workers {
+        let mut state = worker.lock().expect("stats mutex poisoned");
+        stats.merge(state.stats.clone());
+        window.merge(&state.window);
+        state.window.reset();
+    }
+    (stats, window)
+}
+
+async fn sampler(
+    workers: Vec<SharedStats>,
+    dropped: Arc<AtomicU64>,
+    measure_start: Instant,
+    progress: Option<watch::Sender<Summary>>,
+    sink: Arc<LiveSink>,
+    keep_blobs: bool,
+    mut stop: oneshot::Receiver<()>,
+) -> Vec<SampleBlob> {
+    let mut ticker = tokio::time::interval(SAMPLE_PERIOD);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    ticker.tick().await;
+
+    let mut samples = Vec::new();
+    let mut previous_completed = 0u64;
+    let mut previous_second = 0.0f64;
+
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                if Instant::now() < measure_start {
+                    continue;
+                }
+                let (stats, window) = collect(&workers);
+                let elapsed = Instant::now().saturating_duration_since(measure_start);
+                let second = elapsed.as_secs_f64();
+                let summary = summarize(stats, elapsed, dropped.load(Ordering::Relaxed));
+                let span = (second - previous_second).max(1e-9);
+                let interval = Percentiles::from_hist_us(&window.latency_us);
+                let corrected = Percentiles::from_hist_us(&window.corrected_us);
+                let sample = Sample {
+                    second,
+                    completed: summary.completed,
+                    rps: summary.completed.saturating_sub(previous_completed) as f64 / span,
+                    errors: summary.transport_errors,
+                    p50_ms: interval.p50,
+                    p99_ms: interval.p99,
+                    corrected_p50_ms: corrected.p50,
+                    corrected_p99_ms: corrected.p99,
+                };
+                previous_completed = summary.completed;
+                previous_second = second;
+                let (blob_latency, blob_corrected) = if keep_blobs {
+                    (
+                        hist_encode(&window.latency_us),
+                        hist_encode(&window.corrected_us),
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                let blob = SampleBlob {
+                    sample,
+                    latency: blob_latency,
+                    corrected: blob_corrected,
+                };
+                sink.publish(&summary, &blob.sample);
+                samples.push(blob);
+                if let Some(tx) = &progress {
+                    let _ = tx.send(summary);
+                }
+            }
+            _ = &mut stop => {
+                let elapsed = Instant::now().saturating_duration_since(measure_start);
+                let second = elapsed.as_secs_f64();
+                if second > previous_second {
+                    let (stats, window) = collect(&workers);
+                    let summary = summarize(stats, elapsed, dropped.load(Ordering::Relaxed));
+                    let span = (second - previous_second).max(1e-9);
+                    let interval = Percentiles::from_hist_us(&window.latency_us);
+                    let corrected = Percentiles::from_hist_us(&window.corrected_us);
+                    let sample = Sample {
+                        second,
+                        completed: summary.completed,
+                        rps: summary.completed.saturating_sub(previous_completed) as f64 / span,
+                        errors: summary.transport_errors,
+                        p50_ms: interval.p50,
+                        p99_ms: interval.p99,
+                        corrected_p50_ms: corrected.p50,
+                        corrected_p99_ms: corrected.p99,
+                    };
+                    let (blob_latency, blob_corrected) = if keep_blobs {
+                        (
+                            hist_encode(&window.latency_us),
+                            hist_encode(&window.corrected_us),
+                        )
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    let blob = SampleBlob {
+                        sample,
+                        latency: blob_latency,
+                        corrected: blob_corrected,
+                    };
+                    sink.publish(&summary, &blob.sample);
+                    samples.push(blob);
+                }
+                break;
+            }
+        }
+    }
+
+    samples
+}
+
+pub struct RunData {
+    pub summary: Summary,
+    pub stats: WorkerStats,
+    pub steps: Vec<(String, WorkerStats)>,
+    pub timeline: Vec<SampleBlob>,
+}
+
+pub async fn run(
+    cfg: Arc<Config>,
+    deadline: Instant,
+    progress: Option<watch::Sender<Summary>>,
+) -> Result<Summary> {
+    Ok(run_data(cfg, deadline, progress, false).await?.summary)
+}
+
+pub async fn run_data(
+    cfg: Arc<Config>,
+    _deadline: Instant,
+    progress: Option<watch::Sender<Summary>>,
+    keep_blobs: bool,
+) -> Result<RunData> {
+    let client = build_client(&cfg)?;
+    let started = Instant::now();
+
+    let sink = Arc::new(LiveSink::default());
+    if let Some(path) = &cfg.ndjson {
+        let file = std::fs::File::create(path)
+            .with_context(|| format!("could not create the NDJSON stream at {}", path.display()))?;
+        sink.attach(file);
+    }
+    let prometheus_task = match cfg.prometheus {
+        Some(addr) => {
+            if !addr.ip().is_loopback() {
+                bail!("--prometheus must bind to a loopback address");
+            }
+            Some(tokio::spawn(crate::prometheus::serve(addr, sink.clone())))
+        }
+        None => None,
+    };
+    let dropped = Arc::new(AtomicU64::new(0));
+    let plan = cfg.plan.clone();
+    let warmup = plan.as_ref().map(|plan| plan.warmup).unwrap_or_default();
+    let measure_start = started + warmup;
+    let end = measure_start + cfg.duration;
+
+    let worker_count = match cfg.mode {
+        Mode::Closed { concurrency } => {
+            let ramp_max = plan
+                .as_ref()
+                .and_then(|plan| plan.ramp.as_ref())
+                .map(|ramp| ramp.max_target() as usize)
+                .unwrap_or(0);
+            concurrency.max(ramp_max).max(1)
+        }
+        Mode::Open { workers, .. } => workers.max(1),
+    };
+    let workers: Vec<SharedStats> = (0..worker_count)
+        .map(|_| Arc::new(Mutex::new(WorkerState::new())))
+        .collect();
+
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let sampler_task = tokio::spawn(sampler(
+        workers.clone(),
+        dropped.clone(),
+        measure_start,
+        progress.clone(),
+        sink.clone(),
+        keep_blobs,
+        stop_rx,
+    ));
+
+    let handles: Vec<_> = match cfg.mode {
+        Mode::Closed { .. } => workers
+            .iter()
+            .enumerate()
+            .map(|(index, stats)| {
+                tokio::spawn(closed_worker(
+                    client.clone(),
+                    cfg.clone(),
+                    end,
+                    measure_start,
+                    index,
+                    stats.clone(),
+                ))
+            })
+            .collect(),
+        Mode::Open { .. } => {
+            let (tx, rx) = async_channel::bounded::<Instant>(20_000);
+            let handles = workers
+                .iter()
+                .map(|stats| {
+                    tokio::spawn(open_worker(
+                        client.clone(),
+                        cfg.clone(),
+                        rx.clone(),
+                        stats.clone(),
+                        measure_start,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            drop(rx);
+            feed_open_loop(
+                tx,
+                cfg.clone(),
+                started,
+                measure_start,
+                end,
+                dropped.clone(),
+            )
+            .await;
+            handles
+        }
+    };
+
+    for handle in handles {
+        handle.await.context("a worker task panicked")?;
+    }
+    let _ = stop_tx.send(());
+    let timeline = sampler_task.await.unwrap_or_default();
+
+    let elapsed = Instant::now().saturating_duration_since(measure_start);
+    let (stats, _) = collect(&workers);
+    let steps = match &plan {
+        Some(plan) => collect_step_stats(&workers, plan),
+        None => Vec::new(),
+    };
+    let mut summary = summarize(stats.clone(), elapsed, dropped.load(Ordering::Relaxed));
+    summary.timeline = timeline.iter().map(|blob| blob.sample.clone()).collect();
+    summary.steps = steps
+        .iter()
+        .map(|(name, step)| step_summary(name, step, elapsed))
+        .collect();
+    if let Some(tx) = &progress {
+        let _ = tx.send(summary.clone());
+    }
+    sink.finish(&summary);
+    if let Some(task) = prometheus_task {
+        task.abort();
+    }
+    Ok(RunData {
+        summary,
+        stats,
+        steps,
+        timeline,
+    })
+}
+
+async fn closed_worker(
+    client: HttpClient,
+    cfg: Arc<Config>,
+    end: Instant,
+    measure_start: Instant,
+    index: usize,
+    stats: SharedStats,
+) {
+    let plan = cfg.plan.clone();
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (index as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03);
+    let mut data_index = 0usize;
+    let mut ready_at = Instant::now();
+    while Instant::now() < end {
+        if let Some(ramp) = plan.as_ref().and_then(|plan| plan.ramp.as_ref()) {
+            let elapsed = Instant::now().saturating_duration_since(measure_start);
+            if index as u64 >= ramp.target_at(elapsed) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
+        }
+        let step_index = plan.as_ref().map(|plan| plan.pick(&mut rng));
+        let step = match (&plan, step_index) {
+            (Some(plan), Some(index)) => Some(&plan.steps[index]),
+            _ => None,
+        };
+        let row = plan.as_ref().and_then(|plan| plan.row(data_index));
+        let now = Instant::now();
+        if now < ready_at {
+            tokio::time::sleep(ready_at - now).await;
+        }
+        let request_started = Instant::now();
+        let scheduler_delay = request_started.saturating_duration_since(ready_at);
+        let outcome = do_request(&client, &cfg, step, row).await;
+        record(
+            &stats,
+            outcome,
+            scheduler_delay,
+            step_index,
+            request_started >= measure_start,
+        );
+        data_index += 1;
+        let think = plan.as_ref().map(|plan| plan.think).unwrap_or_default();
+        ready_at = Instant::now() + think;
+    }
+}
+
+async fn open_worker(
+    client: HttpClient,
+    cfg: Arc<Config>,
+    rx: async_channel::Receiver<Instant>,
+    stats: SharedStats,
+    measure_start: Instant,
+) {
+    let plan = cfg.plan.clone();
+    let mut rng = 0x2545_F491_4F6C_DD1Du64;
+    let mut data_index = 0usize;
+    while let Ok(scheduled) = rx.recv().await {
+        let queue_delay = Instant::now().saturating_duration_since(scheduled);
+        let step_index = plan.as_ref().map(|plan| plan.pick(&mut rng));
+        let step = match (&plan, step_index) {
+            (Some(plan), Some(index)) => Some(&plan.steps[index]),
+            _ => None,
+        };
+        let row = plan.as_ref().and_then(|plan| plan.row(data_index));
+        let outcome = do_request(&client, &cfg, step, row).await;
+        record(
+            &stats,
+            outcome,
+            queue_delay,
+            step_index,
+            scheduled >= measure_start,
+        );
+        data_index += 1;
+    }
+}
+
+async fn feed_open_loop(
+    tx: async_channel::Sender<Instant>,
+    cfg: Arc<Config>,
+    started: Instant,
+    measure_start: Instant,
+    end: Instant,
+    dropped: Arc<AtomicU64>,
+) {
+    let base_rate = match cfg.mode {
+        Mode::Open { rate, .. } => rate,
+        Mode::Closed { .. } => return,
+    };
+    let ramp = cfg.plan.as_ref().and_then(|plan| plan.ramp.clone());
+
+    let mut segments: Vec<(Instant, Instant, u64)> = Vec::new();
+    if measure_start > started {
+        let warm_rate = ramp
+            .as_ref()
+            .and_then(|ramp| ramp.stages.first())
+            .map(|stage| stage.target)
+            .unwrap_or(base_rate);
+        segments.push((started, measure_start, warm_rate));
+    }
+    match &ramp {
+        Some(ramp) => {
+            let mut cursor = measure_start;
+            for stage in &ramp.stages {
+                let next = cursor + stage.duration;
+                segments.push((cursor, next, stage.target));
+                cursor = next;
+            }
+        }
+        None => segments.push((measure_start, end, base_rate)),
+    }
+
+    let pause = Duration::from_millis(1);
+    for (segment_start, segment_end, rate) in segments {
+        let window = segment_end
+            .saturating_duration_since(segment_start)
+            .as_secs_f64();
+        let total = (window * rate as f64).round() as u64;
+        let mut issued = 0u64;
+        loop {
+            let now = Instant::now();
+            let elapsed = now.saturating_duration_since(segment_start).as_secs_f64();
+            let due = ((elapsed * rate as f64).floor() as u64).min(total);
+            while issued < due {
+                let scheduled =
+                    segment_start + Duration::from_secs_f64((issued + 1) as f64 / rate as f64);
+                if tx.try_send(scheduled).is_err() {
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                issued += 1;
+            }
+            if issued >= total || now >= segment_end {
+                while issued < total {
+                    let scheduled =
+                        segment_start + Duration::from_secs_f64((issued + 1) as f64 / rate as f64);
+                    if tx.try_send(scheduled).is_err() {
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                    issued += 1;
+                }
+                break;
+            }
+            tokio::time::sleep(pause).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_headers, parse_proxy, CookieJar, SET_COOKIE};
+    use hyper::header::HeaderValue;
+    use hyper::HeaderMap;
+
+    #[test]
+    fn cookie_jar_round_trips_a_session_cookie() {
+        let jar = CookieJar::default();
+        let mut headers = HeaderMap::new();
+        headers.append(
+            SET_COOKIE,
+            HeaderValue::from_static("session=abc; Path=/; HttpOnly"),
+        );
+        jar.store(&headers);
+        assert_eq!(jar.request_header().as_deref(), Some("session=abc"));
+
+        headers.append(SET_COOKIE, HeaderValue::from_static("session=; Max-Age=0"));
+        jar.store(&headers);
+        assert!(jar.request_header().is_none());
+    }
+
+    #[test]
+    fn proxy_urls_are_parsed() {
+        let proxy = parse_proxy("http://user:pass@127.0.0.1:8080").unwrap();
+        assert_eq!(proxy.uri.to_string(), "http://127.0.0.1:8080/");
+        assert_eq!(proxy.auth.as_deref(), Some("Basic dXNlcjpwYXNz"));
+        assert!(parse_proxy("socks5://127.0.0.1:1080").is_err());
+    }
+
+    #[test]
+    fn accepts_values_with_colons() {
+        let headers = parse_headers(&["Authorization: Bearer a:b".to_owned()]).unwrap();
+        assert_eq!(
+            headers,
+            vec![("Authorization".to_owned(), "Bearer a:b".to_owned())]
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_headers() {
+        assert!(parse_headers(&["no-colon".to_owned()]).is_err());
+        assert!(parse_headers(&[": empty-name".to_owned()]).is_err());
+    }
+}

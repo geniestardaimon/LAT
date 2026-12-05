@@ -1,0 +1,16 @@
+pub mod cli;
+pub mod engine;
+pub mod form;
+pub mod guard;
+pub mod metrics;
+pub mod paths;
+pub mod prometheus;
+pub mod report;
+pub mod scenario;
+pub mod shard;
+pub mod threshold;
+pub mod timefmt;
+pub mod tui;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("LAT_COMMIT"), ")");

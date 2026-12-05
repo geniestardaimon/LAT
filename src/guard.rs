@@ -1,0 +1,252 @@
+use std::io::{self, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use url::Url;
+
+use crate::cli::Cli;
+
+pub const MAX_RATE: u64 = 1_000;
+pub const MAX_CONCURRENCY: usize = 50;
+pub const MAX_WORKERS: usize = 256;
+pub const MAX_DURATION: Duration = Duration::from_secs(600);
+
+pub struct Target {
+    pub url: Url,
+    pub host: String,
+    pub is_local: bool,
+    pub addrs: Vec<SocketAddr>,
+}
+
+pub fn validate(raw: &str) -> Result<Target> {
+    let url = Url::parse(raw).with_context(|| format!("'{raw}' is not a valid URL"))?;
+    match url.scheme() {
+        "http" | "https" => {}
+        other => bail!("unsupported scheme '{other}': only http and https are allowed"),
+    }
+    let host = url
+        .host_str()
+        .with_context(|| format!("'{raw}' has no host"))?
+        .to_owned();
+    let port = url.port_or_known_default().unwrap_or(80);
+
+    validate_host(&host)?;
+    let addrs = resolve(&host, port);
+    let is_local = host_is_local(&host, &addrs);
+
+    Ok(Target {
+        url,
+        host,
+        is_local,
+        addrs,
+    })
+}
+
+pub fn enforce_caps(cli: &Cli) -> Result<()> {
+    if cli.duration.is_zero() {
+        bail!("duration must be greater than zero");
+    }
+    if let Some(rate) = cli.rate {
+        if rate == 0 {
+            bail!("rate must be greater than zero");
+        }
+    }
+    if cli.timeout == 0 {
+        bail!("timeout must be at least 1 second");
+    }
+
+    if cli.unlimited {
+        return Ok(());
+    }
+
+    if let Some(rate) = cli.rate {
+        if rate > MAX_RATE {
+            bail!(
+                "rate {rate}/s exceeds the default ceiling of {MAX_RATE}/s; rerun with --unlimited to lift it"
+            );
+        }
+    }
+    if cli.concurrency > MAX_CONCURRENCY {
+        bail!(
+            "concurrency {} exceeds the default ceiling of {MAX_CONCURRENCY}; rerun with --unlimited",
+            cli.concurrency
+        );
+    }
+    if cli.workers > MAX_WORKERS {
+        bail!(
+            "workers {} exceeds the default ceiling of {MAX_WORKERS}; rerun with --unlimited",
+            cli.workers
+        );
+    }
+    if cli.duration > MAX_DURATION {
+        bail!(
+            "duration exceeds the default ceiling of {:?}; rerun with --unlimited",
+            MAX_DURATION
+        );
+    }
+    Ok(())
+}
+
+pub fn authorize(target: &Target, assume_authorized: bool) -> Result<()> {
+    if target.is_local {
+        return Ok(());
+    }
+    if assume_authorized {
+        eprintln!(
+            "lat: --assume-authorized set, proceeding against public host '{}'",
+            target.host
+        );
+        return Ok(());
+    }
+
+    eprintln!();
+    eprintln!("Target host '{}' is not a local address.", target.host);
+    eprintln!(
+        "Only continue if you own this system or hold written authorization to load-test it."
+    );
+    eprintln!("Unauthorized use is a denial-of-service attack and is illegal.");
+    eprintln!();
+    print!("Type the host name exactly ({}) to confirm: ", target.host);
+    io::stdout().flush().ok();
+
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .context("could not read the confirmation")?;
+    if line.trim() != target.host {
+        bail!(
+            "authorization not confirmed: '{}' was not typed back",
+            target.host
+        );
+    }
+    eprintln!("Authorization confirmed for '{}'.", target.host);
+    Ok(())
+}
+
+fn validate_host(host: &str) -> Result<()> {
+    let Some(ip) = parse_ip(host) else {
+        return Ok(());
+    };
+    match ip {
+        IpAddr::V4(v4) => validate_v4(v4)?,
+        IpAddr::V6(v6) => validate_v6(v6)?,
+    }
+    Ok(())
+}
+
+fn validate_v4(ip: Ipv4Addr) -> Result<()> {
+    if ip.is_unspecified() {
+        bail!("refusing to target the unspecified address 0.0.0.0");
+    }
+    if ip.is_broadcast() {
+        bail!("refusing to target the broadcast address 255.255.255.255");
+    }
+    if ip.is_multicast() {
+        bail!("refusing to target a multicast address");
+    }
+    if ip.is_link_local() {
+        bail!("refusing to target a link-local address");
+    }
+    Ok(())
+}
+
+fn validate_v6(ip: Ipv6Addr) -> Result<()> {
+    if ip.is_unspecified() {
+        bail!("refusing to target the unspecified address ::");
+    }
+    if ip.is_multicast() {
+        bail!("refusing to target a multicast address");
+    }
+    if is_link_local_v6(ip) {
+        bail!("refusing to target a link-local address");
+    }
+    Ok(())
+}
+
+fn parse_ip(host: &str) -> Option<IpAddr> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<IpAddr>().ok()
+}
+
+fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
+    if let Some(ip) = parse_ip(host) {
+        return vec![SocketAddr::new(ip, port)];
+    }
+    let lower = host.to_ascii_lowercase();
+    (lower.as_str(), port)
+        .to_socket_addrs()
+        .map(|iter| iter.collect())
+        .unwrap_or_default()
+}
+
+fn host_is_local(host: &str, addrs: &[SocketAddr]) -> bool {
+    if let Some(ip) = parse_ip(host) {
+        return ip_is_local(ip);
+    }
+
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+
+    !addrs.is_empty() && addrs.iter().all(|addr| ip_is_local(addr.ip()))
+}
+
+fn ip_is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || is_unique_local_v6(v6) || is_link_local_v6(v6),
+    }
+}
+
+fn is_unique_local_v6(ip: Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xfe00) == 0xfc00
+}
+
+fn is_link_local_v6(ip: Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xffc0) == 0xfe80
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_is_local() {
+        assert!(validate("http://127.0.0.1:8080/").unwrap().is_local);
+        assert!(validate("http://[::1]:8080/").unwrap().is_local);
+    }
+
+    #[test]
+    fn private_ranges_are_local() {
+        assert!(validate("http://10.1.2.3/").unwrap().is_local);
+        assert!(validate("http://192.168.1.10/").unwrap().is_local);
+        assert!(validate("http://172.16.5.4/").unwrap().is_local);
+        assert!(validate("http://localhost:3000/").unwrap().is_local);
+    }
+
+    #[test]
+    fn public_ip_is_not_local() {
+        assert!(!validate("http://8.8.8.8/").unwrap().is_local);
+    }
+
+    #[test]
+    fn public_ip_passes_with_explicit_authorization() {
+        let target = validate("http://8.8.8.8/").unwrap();
+        assert!(authorize(&target, true).is_ok());
+    }
+
+    #[test]
+    fn rejects_non_http_schemes() {
+        assert!(validate("ftp://127.0.0.1/").is_err());
+        assert!(validate("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn rejects_unsafe_addresses() {
+        assert!(validate("http://0.0.0.0/").is_err());
+        assert!(validate("http://255.255.255.255/").is_err());
+        assert!(validate("http://[::]/").is_err());
+    }
+}
