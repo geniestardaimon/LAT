@@ -10,6 +10,9 @@ use url::Url;
 use crate::cli::Cli;
 use crate::guard::{Target, MAX_CONCURRENCY, MAX_DURATION, MAX_RATE};
 
+const MAX_FEED_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_FEED_ROWS: usize = 100_000;
+
 #[derive(Debug, Clone)]
 pub struct Stage {
     pub duration: Duration,
@@ -345,6 +348,12 @@ fn resolve_data_path(base: &Path, relative: &Path) -> Result<PathBuf> {
 }
 
 fn load_data(path: &Path) -> Result<Vec<BTreeMap<String, String>>> {
+    let size = std::fs::metadata(path)
+        .with_context(|| format!("could not stat data feed {}", path.display()))?
+        .len();
+    if size > MAX_FEED_BYTES {
+        bail!("data feed {} is larger than 16 MiB", path.display());
+    }
     let mut reader = csv::Reader::from_path(path)
         .with_context(|| format!("could not open data feed {}", path.display()))?;
     let headers = reader
@@ -357,6 +366,13 @@ fn load_data(path: &Path) -> Result<Vec<BTreeMap<String, String>>> {
     let mut rows = Vec::new();
     for record in reader.records() {
         let record = record.with_context(|| format!("invalid row in {}", path.display()))?;
+        if rows.len() >= MAX_FEED_ROWS {
+            bail!(
+                "data feed {} has more than {} rows",
+                path.display(),
+                MAX_FEED_ROWS
+            );
+        }
         let mut row = BTreeMap::new();
         for (column, value) in headers.iter().zip(record.iter()) {
             row.insert(column.to_owned(), value.to_owned());
@@ -555,5 +571,22 @@ mod lat04_tests {
         assert!(validate_rendered("http://127.0.0.1:8124/x", &base).is_ok());
         assert!(validate_rendered("http://127.0.0.1:9999/x", &base).is_err());
         assert!(validate_rendered("http://u:p@127.0.0.1:8124/x", &base).is_err());
+    }
+}
+
+#[cfg(test)]
+mod feed_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_oversized_data_feed() {
+        let dir = std::env::temp_dir().join(format!("lat-feed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.csv");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_FEED_BYTES + 1).unwrap();
+        drop(file);
+        assert!(load_data(&path).is_err());
+        std::fs::remove_dir_all(dir).ok();
     }
 }
