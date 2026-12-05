@@ -48,6 +48,9 @@ fn validate_with(raw: &str, pinned: Option<Vec<SocketAddr>>) -> Result<Target> {
         Some(addrs) if !addrs.is_empty() => addrs,
         _ => resolve(&host, port),
     };
+    if addrs.iter().copied().any(is_link_local_addr) {
+        bail!("'{host}' resolves to a link-local address, which is not supported");
+    }
     let is_local = host_is_local(&host, &addrs);
 
     Ok(Target {
@@ -190,6 +193,13 @@ fn validate_v6(ip: Ipv6Addr) -> Result<()> {
 fn parse_ip(host: &str) -> Option<IpAddr> {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     bare.parse::<IpAddr>().ok()
+}
+
+fn is_link_local_addr(addr: SocketAddr) -> bool {
+    match addr.ip() {
+        IpAddr::V4(ip) => ip.octets()[0] == 169 && ip.octets()[1] == 254,
+        IpAddr::V6(ip) => (ip.segments()[0] & 0xffc0) == 0xfe80,
+    }
 }
 
 fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
