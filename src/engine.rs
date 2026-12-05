@@ -754,6 +754,7 @@ async fn sampler(
     measure_start: Instant,
     progress: Option<watch::Sender<Summary>>,
     sink: Arc<LiveSink>,
+    keep_blobs: bool,
     mut stop: oneshot::Receiver<()>,
 ) -> Vec<SampleBlob> {
     let mut ticker = tokio::time::interval(SAMPLE_PERIOD);
@@ -789,10 +790,18 @@ async fn sampler(
                 };
                 previous_completed = summary.completed;
                 previous_second = second;
+                let (blob_latency, blob_corrected) = if keep_blobs {
+                    (
+                        hist_encode(&window.latency_us),
+                        hist_encode(&window.corrected_us),
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
                 let blob = SampleBlob {
                     sample,
-                    latency: hist_encode(&window.latency_us),
-                    corrected: hist_encode(&window.corrected_us),
+                    latency: blob_latency,
+                    corrected: blob_corrected,
                 };
                 sink.publish(&summary, &blob.sample);
                 samples.push(blob);
@@ -819,10 +828,18 @@ async fn sampler(
                         corrected_p50_ms: corrected.p50,
                         corrected_p99_ms: corrected.p99,
                     };
+                    let (blob_latency, blob_corrected) = if keep_blobs {
+                        (
+                            hist_encode(&window.latency_us),
+                            hist_encode(&window.corrected_us),
+                        )
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
                     let blob = SampleBlob {
                         sample,
-                        latency: hist_encode(&window.latency_us),
-                        corrected: hist_encode(&window.corrected_us),
+                        latency: blob_latency,
+                        corrected: blob_corrected,
                     };
                     sink.publish(&summary, &blob.sample);
                     samples.push(blob);
@@ -847,13 +864,14 @@ pub async fn run(
     deadline: Instant,
     progress: Option<watch::Sender<Summary>>,
 ) -> Result<Summary> {
-    Ok(run_data(cfg, deadline, progress).await?.summary)
+    Ok(run_data(cfg, deadline, progress, false).await?.summary)
 }
 
 pub async fn run_data(
     cfg: Arc<Config>,
     _deadline: Instant,
     progress: Option<watch::Sender<Summary>>,
+    keep_blobs: bool,
 ) -> Result<RunData> {
     let client = build_client(&cfg)?;
     let started = Instant::now();
@@ -901,6 +919,7 @@ pub async fn run_data(
         measure_start,
         progress.clone(),
         sink.clone(),
+        keep_blobs,
         stop_rx,
     ));
 

@@ -302,7 +302,7 @@ async fn run_shard(cli: Cli, index: usize, total: usize) -> Result<()> {
     guard::authorize(&target, true)?;
     let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
     let deadline = Instant::now() + cfg.duration;
-    let data = engine::run_data(cfg, deadline, None).await?;
+    let data = engine::run_data(cfg, deadline, None, true).await?;
     let report = laost::shard::ShardReport::from_parts(
         target.url.as_str(),
         data.summary.elapsed_s,

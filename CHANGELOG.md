@@ -1,3 +1,5 @@
+# Changelog
+
 ## 1.1.0 - 2026-12-05
 
 - Configuration files: laost init [path] writes a starter laost.json; --config PATH loads
@@ -8,8 +10,9 @@
 - Ctrl-C in plain mode prints the partial measurement and exits with code 130.
 - Closed-loop latency now records scheduler delay in queue_ms (coordinated-omission correction
   equivalent); per-second histogram buffers are reused instead of reallocated.
+- Per-second histograms are serialized only for sharded children, so long unsharded runs keep a
+  flat memory profile.
 - Measurement contract 1.1 additions: exit 130, queue_ms semantics, sharded timeline merge.
-# Changelog
 
 ## 1.0.0 - 2026-12-05
 

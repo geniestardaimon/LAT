@@ -44,16 +44,25 @@ $warm = $rows | Where-Object { [int]$_.elapsed_s -ge $WarmupSeconds } | Select-O
 $baseline = if ($warm) { [double]$warm.rss_bytes } else { $first }
 $drift = if ($baseline -gt 0) { ($last - $baseline) / $baseline * 100 } else { 0 }
 $peak = ($rows | ForEach-Object { [double]$_.rss_bytes } | Measure-Object -Maximum).Maximum
-$tailStart = [int]$rows[-1].elapsed_s - 300
-$tail = $rows | Where-Object { [int]$_.elapsed_s -ge $tailStart }
+$totalSeconds = [int]$rows[-1].elapsed_s
+if ($totalSeconds -gt 300) {
+    $tailStart = $totalSeconds - 300
+    $tail = $rows | Where-Object { [int]$_.elapsed_s -ge $tailStart }
+} else {
+    $tail = @()
+}
 $tailDrift = if ($tail.Count -ge 2) {
     $tailFirst = [double]$tail[0].rss_bytes
     ($last - $tailFirst) / $tailFirst * 100
-} else { 0 }
+} else { $null }
 
 Write-Host ("samples: {0}, rss {1:N0} -> {2:N0} bytes" -f $rows.Count, $first, $last)
 Write-Host ("warmup baseline at {0}s: {1:N0} bytes, drift {2:N2}%" -f $WarmupSeconds, $baseline, $drift)
-Write-Host ("last 5 min drift {0:N2}%, peak {1:N0} bytes" -f $tailDrift, $peak)
+if ($null -ne $tailDrift) {
+    Write-Host ("last 5 min drift {0:N2}%, peak {1:N0} bytes" -f $tailDrift, $peak)
+} else {
+    Write-Host ("peak {0:N0} bytes" -f $peak)
+}
 if ([math]::Abs($drift) -gt 5) {
     Write-Warning "RSS drift exceeds the 5% target"
 }
