@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.7 - 2026-12-06
+
+- New `--raw` mode: hand-written HTTP/1.1 keep-alive transport that skips per-request
+  analytics in favour of throughput. Loopback, 10 s, 64 workers: ~179k req/s against
+  ~118k req/s in the default mode, p50 0.34 ms against 0.52 ms, zero errors.
+- `scripts/soak.sh`: POSIX soak harness that mirrors `scripts/soak.ps1` for Linux, macOS
+  and Termux.
+- README: cookie jar now documents the implemented `Domain`/`Path`/`Secure` rules.
+
 ## 1.1.6 - 2026-12-06
 
 Second security review round (LAT-15, LAT-17 to LAT-28):

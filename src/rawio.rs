@@ -1,0 +1,379 @@
+//! Minimal HTTP/1.1 transport used by `--raw`.
+//!
+//! The default engine runs every request through hyper and records a full set of
+//! analytics. `--raw` trades that detail for throughput: one prebuilt request,
+//! keep-alive sockets and a single latency histogram per worker.
+
+use std::io::Write as _;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::engine::Config;
+use crate::metrics::WorkerStats;
+
+const MAX_HEAD_BYTES: usize = 64 * 1024;
+const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+pub struct Endpoint {
+    pub addr: SocketAddr,
+    pub request: Vec<u8>,
+    head_only: bool,
+}
+
+pub fn build(cfg: &Config) -> Result<Endpoint> {
+    if cfg.uri.scheme_str() != Some("http") {
+        bail!("--raw supports http:// targets only");
+    }
+    let authority = cfg
+        .uri
+        .authority()
+        .context("the target URI needs a host")?
+        .to_string();
+    let path = cfg
+        .uri
+        .path_and_query()
+        .map(|value| value.as_str())
+        .unwrap_or("/");
+    let addr = cfg
+        .pinned
+        .first()
+        .copied()
+        .context("--raw needs a resolved target address")?;
+
+    let mut request = Vec::with_capacity(256 + cfg.body.len());
+    write!(request, "{} {} HTTP/1.1\r\n", cfg.method, path)?;
+    write!(request, "Host: {authority}\r\n")?;
+    request.extend_from_slice(b"Accept: */*\r\n");
+    write!(request, "User-Agent: lat/{}\r\n", env!("CARGO_PKG_VERSION"))?;
+    request.extend_from_slice(b"Connection: keep-alive\r\n");
+    for (name, value) in &cfg.headers {
+        if name.eq_ignore_ascii_case("host")
+            || name.eq_ignore_ascii_case("connection")
+            || name.eq_ignore_ascii_case("content-length")
+        {
+            continue;
+        }
+        write!(request, "{name}: {value}\r\n")?;
+    }
+    if let Some(auth) = &cfg.auth {
+        write!(request, "Authorization: {auth}\r\n")?;
+    }
+    if !cfg.body.is_empty() {
+        write!(request, "Content-Length: {}\r\n", cfg.body.len())?;
+    }
+    request.extend_from_slice(b"\r\n");
+    request.extend_from_slice(&cfg.body);
+
+    Ok(Endpoint {
+        addr,
+        request,
+        head_only: cfg.method.as_str().eq_ignore_ascii_case("HEAD"),
+    })
+}
+
+pub async fn worker(endpoint: Arc<Endpoint>, timeout: Duration, end: Instant) -> WorkerStats {
+    let mut stats = WorkerStats::new();
+    let mut buffer: Vec<u8> = Vec::with_capacity(64 * 1024);
+    let mut stream: Option<TcpStream> = None;
+
+    while Instant::now() < end {
+        let reused = stream.is_some();
+        if stream.is_none() {
+            let mut connected = None;
+            for attempt in 0..3u32 {
+                match tokio::time::timeout(timeout, TcpStream::connect(endpoint.addr)).await {
+                    Ok(Ok(connection)) => {
+                        connected = Some(connection);
+                        break;
+                    }
+                    _ => {
+                        if attempt < 2 {
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                    }
+                }
+            }
+            match connected {
+                Some(connection) => {
+                    let _ = connection.set_nodelay(true);
+                    stream = Some(connection);
+                }
+                None => {
+                    stats.record_failure();
+                    continue;
+                }
+            }
+        }
+
+        let remaining = end.saturating_duration_since(Instant::now()).min(timeout);
+        if remaining.is_zero() {
+            break;
+        }
+
+        let connection = stream.as_mut().expect("the connection is open");
+        let started = Instant::now();
+        match tokio::time::timeout(
+            remaining,
+            roundtrip(
+                connection,
+                &endpoint.request,
+                &mut buffer,
+                endpoint.head_only,
+            ),
+        )
+        .await
+        {
+            Ok(Ok(done)) => {
+                stats.record_raw_success(done.status, started.elapsed(), done.bytes);
+                if done.close {
+                    stream = None;
+                }
+            }
+            _ => {
+                stream = None;
+                if reused {
+                    // The peer closed an idle keep-alive connection; retry once on a
+                    // fresh connection instead of counting a load error.
+                    continue;
+                }
+                stats.record_failure();
+            }
+        }
+    }
+
+    stats
+}
+
+struct Done {
+    status: u16,
+    bytes: u64,
+    close: bool,
+}
+
+async fn roundtrip(
+    stream: &mut TcpStream,
+    request: &[u8],
+    buffer: &mut Vec<u8>,
+    head_only: bool,
+) -> Result<Done> {
+    stream
+        .write_all(request)
+        .await
+        .context("could not send the request")?;
+    buffer.clear();
+    let mut chunk = [0u8; 16 * 1024];
+    let mut parsed: Option<Head> = None;
+    loop {
+        if parsed.is_none() {
+            parsed = parse_head(buffer)?;
+            if let Some(head) = &parsed {
+                if head_only {
+                    return Ok(Done {
+                        status: head.status,
+                        bytes: 0,
+                        close: head.close,
+                    });
+                }
+            }
+        }
+        if let Some(head) = &parsed {
+            if let Some((bytes, close)) = body_complete(buffer, head)? {
+                return Ok(Done {
+                    status: head.status,
+                    bytes,
+                    close,
+                });
+            }
+        }
+        if buffer.len() > MAX_RESPONSE_BYTES {
+            bail!("the response exceeds 8 MiB");
+        }
+        let read = stream
+            .read(&mut chunk)
+            .await
+            .context("could not read the response")?;
+        if read == 0 {
+            if let Some(head) = &parsed {
+                if matches!(head.mode, BodyMode::UntilClose) {
+                    return Ok(Done {
+                        status: head.status,
+                        bytes: (buffer.len() - head.end) as u64,
+                        close: true,
+                    });
+                }
+            }
+            bail!("the connection closed before the response finished");
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+enum BodyMode {
+    Length(u64),
+    Chunked,
+    UntilClose,
+}
+
+struct Head {
+    status: u16,
+    end: usize,
+    mode: BodyMode,
+    close: bool,
+}
+
+fn parse_head(buffer: &[u8]) -> Result<Option<Head>> {
+    let head_end = match find(buffer, b"\r\n\r\n") {
+        Some(index) => index,
+        None => {
+            if buffer.len() > MAX_HEAD_BYTES {
+                bail!("the response headers exceed 64 KiB");
+            }
+            return Ok(None);
+        }
+    };
+    let text =
+        std::str::from_utf8(&buffer[..head_end]).context("the response head is not UTF-8")?;
+    let mut lines = text.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    let mut parts = status_line.splitn(3, ' ');
+    let version = parts.next().unwrap_or_default();
+    if !version.starts_with("HTTP/1.") {
+        bail!("unexpected response line '{status_line}'");
+    }
+    let status: u16 = parts
+        .next()
+        .and_then(|code| code.parse().ok())
+        .with_context(|| format!("the response line '{status_line}' carries no status code"))?;
+
+    let mut mode = BodyMode::UntilClose;
+    let mut close = false;
+    for line in lines {
+        let (name, value) = match line.split_once(':') {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("content-length") {
+            mode = BodyMode::Length(
+                value
+                    .parse()
+                    .context("the response carries an invalid Content-Length")?,
+            );
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if value.eq_ignore_ascii_case("chunked") {
+                mode = BodyMode::Chunked;
+            }
+        } else if name.eq_ignore_ascii_case("connection") && value.eq_ignore_ascii_case("close") {
+            close = true;
+        }
+    }
+    if status == 204 || status == 304 || (100..200).contains(&status) {
+        mode = BodyMode::Length(0);
+    }
+
+    Ok(Some(Head {
+        status,
+        end: head_end + 4,
+        mode,
+        close,
+    }))
+}
+
+fn body_complete(buffer: &[u8], head: &Head) -> Result<Option<(u64, bool)>> {
+    match head.mode {
+        BodyMode::Length(length) => {
+            let needed = head.end.saturating_add(length as usize);
+            if buffer.len() < needed {
+                Ok(None)
+            } else {
+                Ok(Some((length, head.close)))
+            }
+        }
+        BodyMode::UntilClose => Ok(None),
+        BodyMode::Chunked => Ok(chunked_bytes(buffer, head.end)?.map(|bytes| (bytes, head.close))),
+    }
+}
+
+fn chunked_bytes(buffer: &[u8], start: usize) -> Result<Option<u64>> {
+    let mut position = start;
+    let mut total = 0u64;
+    loop {
+        let line_end = match find(&buffer[position..], b"\r\n") {
+            Some(index) => position + index,
+            None => return Ok(None),
+        };
+        let size_text = std::str::from_utf8(&buffer[position..line_end])
+            .context("a chunk size is not ASCII")?;
+        let size_text = size_text.split(';').next().unwrap_or_default().trim();
+        let size = u64::from_str_radix(size_text, 16).context("a chunk size is invalid")?;
+        position = line_end + 2;
+        if size == 0 {
+            if buffer.len() >= position + 2 && &buffer[position..position + 2] == b"\r\n" {
+                return Ok(Some(total));
+            }
+            if find(&buffer[position..], b"\r\n\r\n").is_some() {
+                return Ok(Some(total));
+            }
+            return Ok(None);
+        }
+        let needed = position + size as usize + 2;
+        if buffer.len() < needed {
+            return Ok(None);
+        }
+        total += size;
+        position = needed;
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_content_length_response() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+        let head = parse_head(raw).unwrap().unwrap();
+        assert_eq!(head.status, 200);
+        let (bytes, close) = body_complete(raw, &head).unwrap().unwrap();
+        assert_eq!(bytes, 5);
+        assert!(!close);
+    }
+
+    #[test]
+    fn waits_for_a_partial_body() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhello";
+        let head = parse_head(raw).unwrap().unwrap();
+        assert!(body_complete(raw, &head).unwrap().is_none());
+    }
+
+    #[test]
+    fn parses_a_chunked_response() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        let head = parse_head(raw).unwrap().unwrap();
+        let (bytes, close) = body_complete(raw, &head).unwrap().unwrap();
+        assert_eq!(bytes, 5);
+        assert!(!close);
+    }
+
+    #[test]
+    fn detects_a_closed_connection() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let head = parse_head(raw).unwrap().unwrap();
+        let (_, close) = body_complete(raw, &head).unwrap().unwrap();
+        assert!(close);
+    }
+}

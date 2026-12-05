@@ -82,6 +82,33 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if cli.client_cert.is_some() != cli.client_key.is_some() {
         bail!("--client-cert and --client-key must be provided together");
     }
+    if cli.raw {
+        if cli.rate.is_some() {
+            bail!("--raw runs closed-loop; drop --rate");
+        }
+        if cli.scenario.is_some() {
+            bail!("--raw does not support --scenario");
+        }
+        if cli.proxy.is_some() {
+            bail!("--raw does not support --proxy");
+        }
+        if cli.cookie_jar {
+            bail!("--raw does not support --cookie-jar");
+        }
+        if cli.http2 || cli.no_http2 {
+            bail!("--raw speaks HTTP/1.1 only");
+        }
+        if cli.insecure || cli.ca_cert.is_some() || cli.client_cert.is_some() {
+            bail!("--raw does not support TLS options");
+        }
+        if cli.prometheus.is_some()
+            || cli.ndjson.is_some()
+            || cli.csv.is_some()
+            || cli.html.is_some()
+        {
+            bail!("--raw writes the terminal and JSON report only; drop --prometheus/--ndjson/--csv/--html");
+        }
+    }
 
     if cli.unlimited && cli.assume_authorized {
         if !cli.acknowledge_risk {

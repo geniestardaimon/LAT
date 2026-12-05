@@ -173,6 +173,7 @@ mod tests {
             ndjson: None,
             prometheus: None,
             prometheus_token: None,
+            raw: false,
         };
         let backend = TestBackend::new(110, 34);
         let mut terminal = Terminal::new(backend).unwrap();

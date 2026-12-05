@@ -144,13 +144,26 @@ outputs, limits). Unknown keys are ignored and `_comment` is free text.
   HTTP/2-only mode and is required for cleartext h2c targets.
 - `--proxy` accepts an `http://` CONNECT proxy. The proxy opens a tunnel to the target; TLS is
   still negotiated end to end with the target's certificate.
-- `--cookie-jar` keeps `Set-Cookie` name/value pairs for the target host and sends them on later
-  requests. Domain and path rules are intentionally not implemented; this is a load-testing jar,
-  not a browser.
+- `--cookie-jar` keeps `Set-Cookie` name/value pairs and honours `Domain`, `Path` and `Secure`
+  attributes. It is a load-testing jar, not a browser: `HttpOnly`, `SameSite` and expiry beyond
+  `Max-Age` are ignored.
 - `--insecure` disables certificate verification. It prints the same warning as public targets
   and should only be used against systems you control.
 - The addresses used by the guard for the local/public decision are pinned for the run. If the
   hostname resolves to nothing at startup, the connector falls back to the system resolver.
+
+## Raw mode
+
+`--raw` replaces the HTTP stack with a hand-written HTTP/1.1 keep-alive transport on
+`tokio::TcpStream`. The request is formatted once, the response head and body are parsed in a
+reused buffer, and only counters plus a latency histogram are recorded: no timeline samples,
+per-step stats, TTFB or corrected latency.
+
+- Closed-loop only (`-c`); `http://` targets only.
+- Rejected together with `--rate`, `--scenario`, `--proxy`, `--cookie-jar`, `--http2`, TLS
+  flags, `--prometheus`, `--ndjson`, `--csv` and `--html`.
+- Loopback, 10 s, 64 workers: about 179k req/s in `--raw` against 118k req/s in the default
+  mode on the same machine, p50 0.34 ms against 0.52 ms, no errors.
 
 ## Scenarios
 

@@ -99,6 +99,7 @@ fn config(addr: SocketAddr, mode: Mode) -> Config {
         ndjson: None,
         prometheus: None,
         prometheus_token: None,
+        raw: false,
     }
 }
 

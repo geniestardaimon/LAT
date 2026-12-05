@@ -7,6 +7,7 @@ pub mod guard;
 pub mod metrics;
 pub mod paths;
 pub mod prometheus;
+pub mod rawio;
 pub mod report;
 pub mod scenario;
 pub mod shard;

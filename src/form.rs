@@ -190,6 +190,7 @@ impl FormData {
             cookie_jar: self.cookie_jar,
             bearer: non_empty(&self.bearer),
             basic: non_empty(&self.basic),
+            raw: false,
         })
     }
 

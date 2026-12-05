@@ -103,7 +103,7 @@ async fn run() -> Result<ExitCode> {
         .map(|plan| plan.warmup)
         .unwrap_or_default();
     let deadline = checked_deadline(cfg.duration, warmup)?;
-    let interactive = !cli.no_tui && std::io::stdout().is_terminal();
+    let interactive = !cli.no_tui && !cli.raw && std::io::stdout().is_terminal();
     let mut interrupted = false;
 
     let summary = if interactive {

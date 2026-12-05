@@ -80,6 +80,23 @@ impl WorkerStats {
         self.transport_errors += 1;
     }
 
+    pub fn record_raw_success(&mut self, status: u16, latency: Duration, bytes: u64) {
+        self.attempted += 1;
+        self.completed += 1;
+        self.bytes += bytes;
+        if status >= 400 {
+            self.http_errors += 1;
+        }
+        if status >= 500 {
+            self.server_errors += 1;
+        }
+        if (200..400).contains(&status) {
+            self.ok += 1;
+        }
+        *self.status.entry(status).or_insert(0) += 1;
+        self.latency_us.record(to_micros(latency)).ok();
+    }
+
     fn record_latency(
         &mut self,
         latency: Duration,

@@ -217,6 +217,7 @@ mod tests {
             ndjson: None,
             prometheus: None,
             prometheus_token: None,
+            raw: false,
         }
     }
 

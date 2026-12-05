@@ -167,6 +167,12 @@ pub struct Cli {
     #[arg(long)]
     pub no_tui: bool,
 
+    /// Raw throughput mode: keep-alive HTTP/1.1 over plain TCP with counters and
+    /// latency only. Closed-loop, http:// targets only; no scenario, proxy,
+    /// cookies, TLS, HTTP/2, timeline, NDJSON, CSV, HTML or Prometheus output.
+    #[arg(long)]
+    pub raw: bool,
+
     /// Fail with exit code 2 when a metric breaches the limit, e.g. --fail-on p99=500ms
     /// or --fail-on error-rate=1%. Repeatable.
     #[arg(long = "fail-on", value_name = "METRIC=LIMIT")]
