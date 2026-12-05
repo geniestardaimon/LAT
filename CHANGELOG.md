@@ -1,54 +1,34 @@
 # Changelog
 
-## 1.1.0 - 2026-12-05
+## 1.1.6 - 2026-12-06
 
-- Renamed the project to LAT (Load Analysis Tool): crate, binary and data directory use
-  `lat` and `.lat`; existing `.laost` or `.ldost` data migrates automatically on first run.
-- Configuration files: lat init [path] writes a starter lat.json; --config PATH loads
-  it with CLI > file > defaults precedence.
-- Interactive setup gained a second page (pgup/pgdn) for scenario, HTTP/2, TLS, proxy, auth,
-  cookie jar, HTML/baseline outputs and fail-on limits; profiles moved to schema v2 and strip
-  bearer/basic credentials and proxy userinfo on save.
-- Ctrl-C in plain mode prints the partial measurement and exits with code 130.
-- Closed-loop latency now records scheduler delay in queue_ms (coordinated-omission correction
-  equivalent); per-second histogram buffers are reused instead of reallocated.
-- Per-second histograms are serialized only for sharded children, so long unsharded runs keep a
-  flat memory profile.
-- Measurement contract 1.1 additions: exit 130, queue_ms semantics, sharded timeline merge.
+Second security review round (LAT-15, LAT-17 to LAT-28):
 
-## 1.0.0 - 2026-12-05
-
-First public release (codename koala).
-
-- HTTP/1.1 and HTTP/2 load analysis with TLS/CA/mTLS, CONNECT proxy, Bearer/Basic auth,
-  cookie jar and DNS pinning.
-- Closed-loop, open-loop and multi-process sharded runs with HDR percentiles, interval and
-  cumulative latency, TTFB, coordinated-omission correction and queue wait.
-- Declarative scenarios: weighted steps, think time, CSV data feeds, stage ramps, warmup and
-  per-step statistics.
-- Evidence outputs: JSON, CSV, NDJSON, self-contained HTML, Prometheus endpoint, baseline
-  comparison and manifest hash.
-- Interactive terminal setup with profiles, run history and a live dashboard; headless mode
-  for CI.
-- Thresholds with exit code 2, secret redaction, public-target authorization gate and
-  loopback-only metrics.
-- Measurement Contract v1 covering report schemas, exit codes and on-disk paths.
-
-
-## 1.1.1 - 2026-12-05
-
-Security hardening from an independent review:
-
-- Reject target URLs that embed credentials, so userinfo can never reach reports, logs or archives.
-- Shard children now inherit authorization, pinned addresses and credentials through the environment
-  instead of argv; the parent gate is no longer hardcoded open.
-- Confine scenario data files to the scenario directory (no absolute paths, .. or symlink escapes).
-- Bound duration parsing and shard counters, reject oversized histogram blobs, and recover poisoned
-  locks instead of panicking.
-- Write profile updates through an unpredictable create-new temporary file; skip symlinked legacy
-  data directories during migration.
-- Warn when --unlimited is combined with --assume-authorized.
-- Pin GitHub Actions to commit SHAs and publish releases as drafts, then flip them live.
+- Cookie jar honours `Domain`, `Path` and `Secure`, drops expired cookies and refuses values
+  that contain control bytes; `Secure` cookies are never sent over `http://`.
+- Control characters are stripped from the plain text report, the TUI, the run log and the
+  HTML context (encoded as numeric entities).
+- `runs.log` redacts query strings, fragments and userinfo; request bodies are redacted in
+  profiles and run archives; state files are created with mode 0600 on Unix.
+- Baseline comparison includes HTTP errors, requires `tool`/`version` fields and caps the file
+  at 8 MiB; every local state reader is capped at 16 MiB (config, profiles, runs, shard
+  reports).
+- Install scripts validate archive entry paths, extract into a fresh directory, select the
+  expected binary by name and verify the GitHub build attestation when `gh` is available.
+- Prometheus bearer token comparison is constant-time and falls back to
+  `LAT_PROMETHEUS_TOKEN` when `--prometheus-token` is absent.
+- `#![forbid(unsafe_code)]` on the crate root.
+- Open-loop pacing sleeps to the scheduled slot instead of polling every millisecond, timeline
+  errors are per interval, the run deadline is honoured, `--csv -` writes to stdout and
+  `--shards 0` is rejected.
+- CLI usage errors exit 64; `q`/Esc/Ctrl-C in the dashboard reports the partial run and exits
+  130.
+- Release publishes build provenance attestations and the install scripts can verify them.
+- Tags `v0.0.0` and `v1.0.0` and their releases were retracted: both pointed at the 1.1.0
+  commit, so their archives never contained the version their names implied. Every remaining
+  tag matches `VERSION`.
+- Docs: the scenario ramp example uses the array form, benchmark commands pass `--unlimited`,
+  the CSV wording matches the code, and the changelog is ordered newest first.
 
 ## 1.1.5 - 2026-12-06
 
@@ -92,3 +72,52 @@ Security hardening from an independent review:
   crafted unit sequence can no longer panic the parser.
 - Document the remaining trust boundaries: shard credentials via environment variables,
   loopback-only unauthenticated metrics, and the unlimited/assume-authorized combination.
+
+## 1.1.1 - 2026-12-05
+
+Security hardening from an independent review:
+
+- Reject target URLs that embed credentials, so userinfo can never reach reports, logs or archives.
+- Shard children now inherit authorization, pinned addresses and credentials through the environment
+  instead of argv; the parent gate is no longer hardcoded open.
+- Confine scenario data files to the scenario directory (no absolute paths, .. or symlink escapes).
+- Bound duration parsing and shard counters, reject oversized histogram blobs, and recover poisoned
+  locks instead of panicking.
+- Write profile updates through an unpredictable create-new temporary file; skip symlinked legacy
+  data directories during migration.
+- Warn when --unlimited is combined with --assume-authorized.
+- Pin GitHub Actions to commit SHAs and publish releases as drafts, then flip them live.
+
+## 1.1.0 - 2026-12-05
+
+- Renamed the project to LAT (Load Analysis Tool): crate, binary and data directory use
+  `lat` and `.lat`; existing `.laost` or `.ldost` data migrates automatically on first run.
+- Configuration files: lat init [path] writes a starter lat.json; --config PATH loads
+  it with CLI > file > defaults precedence.
+- Interactive setup gained a second page (pgup/pgdn) for scenario, HTTP/2, TLS, proxy, auth,
+  cookie jar, HTML/baseline outputs and fail-on limits; profiles moved to schema v2 and strip
+  bearer/basic credentials and proxy userinfo on save.
+- Ctrl-C in plain mode prints the partial measurement and exits with code 130.
+- Closed-loop latency now records scheduler delay in queue_ms (coordinated-omission correction
+  equivalent); per-second histogram buffers are reused instead of reallocated.
+- Per-second histograms are serialized only for sharded children, so long unsharded runs keep a
+  flat memory profile.
+- Measurement contract 1.1 additions: exit 130, queue_ms semantics, sharded timeline merge.
+
+## 1.0.0 - 2026-12-05
+
+First public release (codename koala).
+
+- HTTP/1.1 and HTTP/2 load analysis with TLS/CA/mTLS, CONNECT proxy, Bearer/Basic auth,
+  cookie jar and DNS pinning.
+- Closed-loop, open-loop and multi-process sharded runs with HDR percentiles, interval and
+  cumulative latency, TTFB, coordinated-omission correction and queue wait.
+- Declarative scenarios: weighted steps, think time, CSV data feeds, stage ramps, warmup and
+  per-step statistics.
+- Evidence outputs: JSON, CSV, NDJSON, self-contained HTML, Prometheus endpoint, baseline
+  comparison and manifest hash.
+- Interactive terminal setup with profiles, run history and a live dashboard; headless mode
+  for CI.
+- Thresholds with exit code 2, secret redaction, public-target authorization gate and
+  loopback-only metrics.
+- Measurement Contract v1 covering report schemas, exit codes and on-disk paths.

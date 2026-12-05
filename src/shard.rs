@@ -116,18 +116,15 @@ impl ShardReport {
     }
 
     pub fn read(path: &std::path::Path) -> Result<Self> {
-        let raw = std::fs::read_to_string(path)
+        let raw = crate::paths::read_limited(path, crate::paths::MAX_STATE_BYTES)
             .with_context(|| format!("could not read the shard report {}", path.display()))?;
         serde_json::from_str(&raw)
             .with_context(|| format!("shard report {} is not valid JSON", path.display()))
     }
 
     pub fn write(&self, path: &std::path::Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let json = serde_json::to_string(self)?;
-        std::fs::write(path, json)
+        crate::paths::write_private(path, json.as_bytes())
             .with_context(|| format!("could not write the shard report {}", path.display()))
     }
 }

@@ -31,7 +31,7 @@ within 0.5% over ten seconds.
 ## Local sharding
 
 ```powershell
-lat http://127.0.0.1:8099/ --rate 20000 --shards 4 -d 10s --no-tui --json bench/sharded.json
+lat http://127.0.0.1:8099/ --rate 20000 --unlimited --shards 4 -d 10s --no-tui --json bench/sharded.json
 ```
 
 Each child reports counters and HDR histograms, and the parent merges them, so
@@ -53,8 +53,8 @@ Windows 11, release build, bundled `echo_server`, loopback, same host:
 | Test | Command | Result |
 |---|---|---|
 | Closed loop | `-c 64 -d 10s` | 1,258,877 requests, 125,860 req/s, 0 errors, p50 0.49 ms, p99 1.01 ms |
-| Open loop | `--rate 5000 -d 10s` | 50,000 requests, 4,985 req/s (−0.3%), 0 errors |
-| Sharded | `--rate 20000 --shards 4 -d 10s` | 200,000 requests, 19,971 req/s, 0 errors |
+| Open loop | `--rate 5000 --unlimited -d 10s` | 50,000 requests, 4,985 req/s (-0.3%), 0 errors |
+| Sharded | `--rate 20000 --unlimited --shards 4 -d 10s` | 200,000 requests, 19,971 req/s, 0 errors |
 | Soak | `--rate 500 -d 1h` | `bench/soak.csv` (RSS sampled every 10 s) |
 
 The closed-loop figure is bound by the client and server on one machine; it is

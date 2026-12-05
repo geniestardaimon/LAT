@@ -19,7 +19,8 @@ pub struct Cli {
     #[arg(short = 'c', long, default_value_t = 10)]
     pub concurrency: usize,
 
-    /// Open-loop mode: target requests per second.
+    /// Open-loop mode: target requests per second. When set, it takes
+    /// precedence over -c/--concurrency.
     #[arg(short = 'r', long)]
     pub rate: Option<u64>,
 

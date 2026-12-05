@@ -18,8 +18,8 @@ project targets.
 | Test | Result |
 |---|---|
 | Closed loop, `-c 64 -d 10s` | 1,258,877 requests, 125,860 req/s, p99 1.01 ms |
-| Open loop, `--rate 5000 -d 10s` | 50,000 requests, 4,985 req/s (−0.3%) |
-| Sharded, `--rate 20000 --shards 4 -d 10s` | 200,000 requests, 19,971 req/s |
+| Open loop, `--rate 5000 --unlimited -d 10s` | 50,000 requests, 4,985 req/s (-0.3%) |
+| Sharded, `--rate 20000 --unlimited --shards 4 -d 10s` | 200,000 requests, 19,971 req/s |
 
 These are local reproducibility numbers, not comparisons with third-party tools and not claims
 about remote targets. The closed-loop figure is bound by client and server sharing one host.

@@ -499,7 +499,7 @@ pub fn draw(frame: &mut Frame, form: &FormState) {
             Line::from(vec![
                 Span::styled(if selected { "> " } else { "  " }, label_style),
                 Span::styled(label, label_style),
-                Span::styled(format!(" {value}"), value_style),
+                Span::styled(format!(" {}", crate::report::sanitize(&value)), value_style),
             ])
         };
         lines.push(line);
@@ -522,7 +522,8 @@ pub fn draw(frame: &mut Frame, form: &FormState) {
     frame.render_widget(hints, chunks[2]);
 
     if let Some(message) = &form.message {
-        let text = Paragraph::new(message.as_str()).style(Style::default().fg(Color::Red));
+        let text =
+            Paragraph::new(crate::report::sanitize(message)).style(Style::default().fg(Color::Red));
         frame.render_widget(text, chunks[3]);
     }
 }

@@ -13,12 +13,10 @@ origin (path or absolute URL) and the file is capped at 16 MiB and 1,000 steps.
     { "name": "home", "method": "GET", "path": "/", "weight": 8 },
     { "name": "item", "method": "GET", "path": "/item/{id}", "weight": 2 }
   ],
-  "ramp": {
-    "stages": [
-      { "duration": "10s", "concurrency": 2 },
-      { "duration": "20s", "concurrency": 20 }
-    ]
-  }
+  "ramp": [
+    { "duration": "10s", "concurrency": 2 },
+    { "duration": "20s", "concurrency": 20 }
+  ]
 }
 ```
 
@@ -27,8 +25,8 @@ Rules:
 - `weight` is relative; steps are picked with a deterministic weighted choice per request.
 - `think_time` applies between requests in closed-loop mode.
 - `warmup` traffic is sent but excluded from statistics, timeline and per-step tables.
-- `ramp.stages` use either `rps` (open loop, requires `--rate`) or `concurrency` (closed loop);
-  mixing modes is rejected.
+- `ramp` is an array of stages; each stage uses either `rps` (open loop, requires `--rate`)
+  or `concurrency` (closed loop); mixing modes is rejected.
 - `data` is a CSV beside the scenario; `{column}` placeholders are replaced per request, rows
   cycle. Unknown placeholders are left as-is.
 - Default ceilings still apply to ramp targets unless `--unlimited` is set.

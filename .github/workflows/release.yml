@@ -106,6 +106,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -114,6 +116,12 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be
+        with:
+          subject-path: |
+            artifacts/*.tar.gz
+            artifacts/*.zip
       - name: Attach binaries to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -78,10 +78,30 @@ if [ "$expected" != "$actual" ]; then
   exit 1
 fi
 
-tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
+if [ "${LAT_SKIP_ATTESTATION:-0}" != "1" ]; then
+  if command -v gh >/dev/null 2>&1; then
+    if ! gh attestation verify "$tmp/$name.tar.gz" --repo "$repo" >/dev/null 2>&1; then
+      echo "Build attestation verification failed for $name.tar.gz" >&2
+      exit 1
+    fi
+  else
+    echo "Note: install the GitHub CLI (gh) to verify the build attestation." >&2
+  fi
+fi
+
+mkdir -p "$tmp/unpacked"
+if tar -tzf "$tmp/$name.tar.gz" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  echo "The archive contains unsafe paths" >&2
+  exit 1
+fi
+tar -xzf "$tmp/$name.tar.gz" -C "$tmp/unpacked"
+if [ ! -f "$tmp/unpacked/$name/lat" ]; then
+  echo "The archive does not contain $name/lat" >&2
+  exit 1
+fi
 install_dir="${INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$install_dir"
-install -m 755 "$tmp/$name/lat" "$install_dir/lat"
+install -m 755 "$tmp/unpacked/$name/lat" "$install_dir/lat"
 echo "Installed $("$install_dir/lat" --version) to $install_dir/lat"
 case ":$PATH:" in
   *":$install_dir:"*) ;;

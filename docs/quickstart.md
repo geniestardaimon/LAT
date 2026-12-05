@@ -48,7 +48,8 @@ lat https://staging.example.com/ --rate 200 -d 1m `
   --fail-on p99=500ms --fail-on error-rate=1% --json run.json --html run.html
 ```
 
-Exit codes: `0` clean, `1` error, `2` threshold breach, `130` interrupted.
+Exit codes: `0` clean, `1` runtime error, `2` threshold breach, `64` usage error, `130`
+interrupted.
 
 ## Next
 

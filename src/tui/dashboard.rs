@@ -41,7 +41,7 @@ pub fn draw(
         Line::from(vec![
             Span::raw(format!(
                 "target {}   |   {}   |   {}",
-                target.url,
+                crate::report::sanitize(target.url.as_str()),
                 cfg.mode_label(),
                 cfg.protocol_label()
             )),

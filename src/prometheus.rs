@@ -65,10 +65,24 @@ fn respond(
 fn token_matches(header: Option<&str>, expected: Option<&str>) -> bool {
     match expected {
         None => true,
-        Some(token) => header
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .is_some_and(|value| value == token),
+        Some(token) => match header.and_then(|value| value.strip_prefix("Bearer ")) {
+            Some(value) => constant_time_eq(value.as_bytes(), token.as_bytes()),
+            None => false,
+        },
     }
+}
+
+/// Compare two byte strings without early exit. Length differences are public
+/// information, the contents are not.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
 }
 
 fn text(status: StatusCode, body: &str) -> Response<Full<Bytes>> {

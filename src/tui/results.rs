@@ -40,7 +40,7 @@ pub fn draw(
         ]),
         Line::from(Span::raw(format!(
             "{}   |   {}",
-            target.url,
+            crate::report::sanitize(target.url.as_str()),
             cfg.mode_label()
         ))),
     ])

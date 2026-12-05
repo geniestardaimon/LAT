@@ -1,4 +1,4 @@
-use std::fs::{create_dir_all, OpenOptions};
+use std::fs::create_dir_all;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -20,7 +20,7 @@ pub fn print_text(target: &Target, cfg: &Config, summary: &Summary) {
         "LAT {} - authorized load analysis",
         env!("CARGO_PKG_VERSION")
     );
-    println!("target      {}", target.url);
+    println!("target      {}", sanitize(target.url.as_str()));
     println!("mode        {}", cfg.mode_label());
     println!("manifest    {}", &manifest(target, cfg).config_sha256[..12]);
     println!("elapsed     {:.2}s", summary.elapsed_s);
@@ -94,7 +94,7 @@ pub fn print_text(target: &Target, cfg: &Config, summary: &Summary) {
                 step.rps,
                 step.latency_ms.p50,
                 step.latency_ms.p99,
-                step.name
+                sanitize(&step.name)
             );
         }
     }
@@ -108,6 +108,33 @@ fn throughput_label(mib_per_second: f64) -> String {
         format!("{:.1} KiB/s", mib_per_second * 1024.0)
     } else {
         format!("{:.0} B/s", mib_per_second * 1_048_576.0)
+    }
+}
+
+/// Strip control characters (C0, DEL, C1) from text that is printed to a
+/// terminal or written into a log line. Tabs and newlines are kept.
+pub fn sanitize(raw: &str) -> String {
+    raw.chars().filter(|ch| !is_control(*ch)).collect()
+}
+
+fn is_control(ch: char) -> bool {
+    let code = ch as u32;
+    (code < 0x20 && ch != '\t' && ch != '\n') || (0x7f..=0x9f).contains(&code)
+}
+
+/// Strip the query string, fragment and userinfo from a URL before logging it.
+pub fn redact_url(raw: &str) -> String {
+    match url::Url::parse(raw) {
+        Ok(mut parsed) => {
+            if parsed.query().is_some() {
+                parsed.set_query(Some("<redacted>"));
+            }
+            parsed.set_fragment(None);
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.to_string()
+        }
+        Err(_) => sanitize(raw),
     }
 }
 
@@ -230,6 +257,10 @@ pub fn write_csv(path: &str, summary: &Summary) -> Result<()> {
         ));
     }
 
+    if path == "-" {
+        print!("{csv}");
+        return Ok(());
+    }
     if let Some(parent) = std::path::Path::new(path).parent() {
         if !parent.as_os_str().is_empty() {
             create_dir_all(parent)?;
@@ -239,11 +270,19 @@ pub fn write_csv(path: &str, summary: &Summary) -> Result<()> {
 }
 
 fn esc(raw: &str) -> String {
-    raw.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            ch if is_control(ch) => out.push_str(&format!("&#x{:02x};", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out
 }
 
 const HTML_STYLE: &str = r#"
@@ -383,7 +422,8 @@ pub fn write_html(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
 }
 
 pub fn compare_baseline(path: &str, summary: &Summary) -> Result<Vec<String>> {
-    let raw = std::fs::read_to_string(path)
+    const MAX_BASELINE_BYTES: u64 = 8 * 1024 * 1024;
+    let raw = crate::paths::read_limited(std::path::Path::new(path), MAX_BASELINE_BYTES)
         .with_context(|| format!("could not read the baseline {path}"))?;
     let value: serde_json::Value =
         serde_json::from_str(&raw).with_context(|| format!("baseline {path} is not valid JSON"))?;
@@ -401,6 +441,7 @@ pub fn compare_baseline(path: &str, summary: &Summary) -> Result<Vec<String>> {
     let base_p50 = nested("latency_ms", "p50").unwrap_or(0.0);
     let base_p99 = nested("latency_ms", "p99").unwrap_or(0.0);
     let base_errors = number("transport_errors").unwrap_or(0.0);
+    let base_http_errors = number("http_errors").unwrap_or(0.0);
 
     let delta = |now: f64, base: f64| {
         if base.abs() < f64::EPSILON {
@@ -413,11 +454,11 @@ pub fn compare_baseline(path: &str, summary: &Summary) -> Result<Vec<String>> {
     let tool = value
         .get("tool")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or("unknown");
+        .ok_or_else(|| anyhow::anyhow!("baseline {path} has no tool field"))?;
     let version = value
         .get("version")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or("?");
+        .ok_or_else(|| anyhow::anyhow!("baseline {path} has no version field"))?;
 
     Ok(vec![
         format!("baseline    {path} (tool {tool} {version})"),
@@ -441,6 +482,11 @@ pub fn compare_baseline(path: &str, summary: &Summary) -> Result<Vec<String>> {
             summary.transport_errors,
             summary.transport_errors as f64 - base_errors
         ),
+        format!(
+            "http errors {base_http_errors:.0} -> {} ({:+.0})",
+            summary.http_errors,
+            summary.http_errors as f64 - base_http_errors
+        ),
     ])
 }
 
@@ -450,11 +496,8 @@ fn runs_log_path() -> PathBuf {
 
 fn append_run(line: &str) -> Result<()> {
     let path = runs_log_path();
-    if let Some(parent) = path.parent() {
-        create_dir_all(parent)?;
-    }
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-    writeln!(file, "{line}")?;
+    let mut file = crate::paths::open_private_append(&path)?;
+    writeln!(file, "{}", sanitize(line))?;
     Ok(())
 }
 
@@ -462,7 +505,7 @@ pub fn log_run_start(target: &Target, cfg: &Config) -> Result<()> {
     append_run(&format!(
         "{} start target={} mode={} duration={:?}",
         crate::timefmt::format_rfc3339(SystemTime::now()),
-        target.url,
+        redact_url(target.url.as_str()),
         cfg.mode_label(),
         cfg.duration
     ))
@@ -472,7 +515,7 @@ pub fn log_run_end(target: &Target, summary: &Summary) -> Result<()> {
     append_run(&format!(
         "{} end   target={} rps={:.1} p50={:.2}ms p99={:.2}ms errors={}",
         crate::timefmt::format_rfc3339(SystemTime::now()),
-        target.url,
+        redact_url(target.url.as_str()),
         summary.rps,
         summary.latency_ms.p50,
         summary.latency_ms.p99,

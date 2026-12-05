@@ -52,15 +52,48 @@ try {
         throw "Checksum mismatch for $($asset.name)."
     }
 
-    Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp "unpacked") -Force
-    $exe = Get-ChildItem -Path (Join-Path $tmp "unpacked") -Filter "lat.exe" -Recurse |
-        Select-Object -First 1
-    if (-not $exe) {
-        throw "The archive does not contain lat.exe."
+    if ($env:LAT_SKIP_ATTESTATION -ne "1") {
+        if (Get-Command gh -ErrorAction SilentlyContinue) {
+            & gh attestation verify $zip --repo $repo | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Build attestation verification failed for $($asset.name)."
+            }
+        }
+        else {
+            Write-Host "Note: install the GitHub CLI (gh) to verify the build attestation."
+        }
+    }
+
+    $unpacked = Join-Path $tmp "unpacked"
+    New-Item -ItemType Directory -Force -Path $unpacked | Out-Null
+    $root = (Resolve-Path $unpacked).Path.TrimEnd('\')
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $entryName = $entry.FullName.Replace('\', '/')
+            if ($entryName.StartsWith("/") -or $entryName -match '(^|/)\.\.(/|$)') {
+                throw "Archive entry escapes the extraction directory: $($entry.FullName)"
+            }
+            $full = [System.IO.Path]::GetFullPath((Join-Path $root $entryName))
+            if (-not $full.StartsWith($root + [System.IO.Path]::DirectorySeparatorChar)) {
+                throw "Archive entry escapes the extraction directory: $($entry.FullName)"
+            }
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+    Expand-Archive -Path $zip -DestinationPath $unpacked -Force
+
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($asset.name)
+    $exe = Join-Path (Join-Path $unpacked $stem) "lat.exe"
+    if (-not (Test-Path $exe)) {
+        throw "The archive does not contain $stem/lat.exe."
     }
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Copy-Item $exe.FullName (Join-Path $InstallDir "lat.exe") -Force
+    Copy-Item $exe (Join-Path $InstallDir "lat.exe") -Force
 
     $installed = Join-Path $InstallDir "lat.exe"
     Write-Host "Installed $(& $installed --version) to $installed"

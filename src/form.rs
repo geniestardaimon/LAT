@@ -101,7 +101,7 @@ impl FormData {
             workers: cli.workers,
             duration_s: cli.duration.as_secs(),
             method: cli.method.clone(),
-            headers: cli.headers.join("; "),
+            headers: cli.headers.join("\n"),
             body: cli.body.clone().unwrap_or_default(),
             timeout_s: cli.timeout,
             json_path: cli.json.clone().unwrap_or_default(),
@@ -144,7 +144,7 @@ impl FormData {
         if target.is_empty() {
             bail!("target URL is required");
         }
-        let headers = split_headers(&self.headers);
+        let headers = split_header_lines(&self.headers);
         let method = self.method.trim();
         if method.is_empty() {
             bail!("HTTP method is required");
@@ -194,12 +194,19 @@ impl FormData {
     }
 
     pub fn headers_list(&self) -> Vec<String> {
-        split_headers(&self.headers)
+        split_header_lines(&self.headers)
     }
 
     pub fn storage_safe(&self) -> (Self, bool) {
         let (headers, removed_headers) = strip_sensitive_headers(&self.headers);
+        let removed_body = !self.body.is_empty();
+        let body = if removed_body {
+            format!("<redacted: {} bytes>", self.body.len())
+        } else {
+            String::new()
+        };
         let removed = removed_headers
+            || removed_body
             || !self.bearer.is_empty()
             || !self.basic.is_empty()
             || proxy_has_userinfo(&self.proxy);
@@ -208,6 +215,7 @@ impl FormData {
             Self {
                 headers,
                 proxy,
+                body,
                 bearer: String::new(),
                 basic: String::new(),
                 ..self.clone()
@@ -238,7 +246,7 @@ pub const CONFIG_COMMENT: &str =
     "LAT run configuration. CLI flags win, then this file, then defaults.";
 
 pub fn load_config(path: &Path) -> Result<FormData> {
-    let raw = std::fs::read_to_string(path)
+    let raw = crate::paths::read_limited(path, crate::paths::MAX_STATE_BYTES)
         .with_context(|| format!("could not read the config file {}", path.display()))?;
     let mut value: serde_json::Value = serde_json::from_str(&raw)
         .with_context(|| format!("{} is not valid JSON", path.display()))?;
@@ -363,9 +371,44 @@ pub fn split_headers(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// Split a header block into individual headers. Newlines always separate
+/// headers; a semicolon separates headers only when the following segment looks
+/// like `Name:`, so a Cookie value such as `a=b; c=d` stays intact.
+pub fn split_header_lines(raw: &str) -> Vec<String> {
+    let mut headers = Vec::new();
+    for line in raw.split('\n') {
+        let mut current = String::new();
+        for segment in line.split(';') {
+            let starts_header = segment
+                .split_once(':')
+                .map(|(name, _)| {
+                    let name = name.trim();
+                    !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+                })
+                .unwrap_or(false);
+            if current.trim().is_empty() {
+                current = segment.trim().to_owned();
+            } else if starts_header {
+                headers.push(current.trim().to_owned());
+                current = segment.trim().to_owned();
+            } else {
+                current.push(';');
+                current.push_str(segment);
+            }
+        }
+        if !current.trim().is_empty() {
+            headers.push(current.trim().to_owned());
+        }
+    }
+    headers
+}
+
 pub fn strip_sensitive_headers(raw: &str) -> (String, bool) {
     let mut removed = false;
-    let kept: Vec<String> = split_headers(raw)
+    let kept: Vec<String> = split_header_lines(raw)
         .into_iter()
         .filter(|header| {
             let name = header
@@ -430,7 +473,7 @@ pub fn load_profiles() -> Profiles {
 }
 
 pub fn load_profiles_from(path: &Path) -> Result<Profiles> {
-    let raw = std::fs::read_to_string(path)?;
+    let raw = crate::paths::read_limited(path, crate::paths::MAX_STATE_BYTES)?;
     let mut profiles: Profiles = serde_json::from_str(&raw)?;
     if profiles.version == 0 {
         profiles.version = 1;
@@ -458,16 +501,7 @@ pub fn save_profiles_to(profiles: &Profiles, path: &Path) -> Result<()> {
             .unwrap_or(0)
     );
     let temporary = path.with_extension(unique);
-    {
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .with_context(|| format!("could not create {}", temporary.display()))?;
-        file.write_all(json.as_bytes())
-            .with_context(|| format!("could not write {}", temporary.display()))?;
-    }
+    crate::paths::write_private(&temporary, json.as_bytes())?;
     std::fs::rename(&temporary, path)
         .with_context(|| format!("could not replace {}", path.display()))?;
     Ok(())
@@ -518,7 +552,8 @@ pub fn archive_run_to(
         errors: summary.transport_errors,
         config: config.clone(),
     };
-    std::fs::write(path, serde_json::to_string_pretty(&record)?)
+    let body = serde_json::to_string_pretty(&record)?;
+    crate::paths::write_private(path, body.as_bytes())
         .with_context(|| format!("could not archive the run to {}", path.display()))?;
     Ok(path.to_path_buf())
 }
@@ -535,7 +570,8 @@ pub fn load_runs_from(dir: &Path) -> Vec<RunRecord> {
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
         .filter_map(|entry| {
-            let raw = std::fs::read_to_string(entry.path()).ok()?;
+            let raw =
+                crate::paths::read_limited(&entry.path(), crate::paths::MAX_STATE_BYTES).ok()?;
             let record = serde_json::from_str::<RunRecord>(&raw).ok()?;
             Some((entry.file_name().to_string_lossy().into_owned(), record))
         })

@@ -96,30 +96,48 @@ impl LiveSink {
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+#[derive(Debug, Clone)]
+struct StoredCookie {
+    name: String,
+    value: String,
+    domain: String,
+    path: String,
+    secure: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct CookieJar {
-    values: Mutex<BTreeMap<String, String>>,
+    values: Mutex<BTreeMap<String, StoredCookie>>,
 }
 
 impl CookieJar {
-    fn request_header(&self) -> Option<String> {
+    fn request_header(&self, uri: &hyper::Uri) -> Option<String> {
+        let host = uri.host().unwrap_or_default().to_ascii_lowercase();
+        let secure = matches!(uri.scheme_str(), Some("https"));
+        let request_path = uri.path();
         let values = self
             .values
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if values.is_empty() {
-            return None;
+        let mut pairs = Vec::new();
+        for cookie in values.values() {
+            if cookie.secure && !secure {
+                continue;
+            }
+            if !host_matches_domain(&host, &cookie.domain) {
+                continue;
+            }
+            if !path_matches(&cookie.path, request_path) {
+                continue;
+            }
+            pairs.push(format!("{}={}", cookie.name, cookie.value));
         }
-        Some(
-            values
-                .iter()
-                .map(|(name, value)| format!("{name}={value}"))
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
+        (!pairs.is_empty()).then(|| pairs.join("; "))
     }
 
-    fn store(&self, headers: &HeaderMap) {
+    fn store(&self, headers: &HeaderMap, uri: &hyper::Uri) {
+        let host = uri.host().unwrap_or_default().to_ascii_lowercase();
+        let request_path = uri.path().to_owned();
         let mut values = self
             .values
             .lock()
@@ -128,21 +146,140 @@ impl CookieJar {
             let Ok(raw) = value.to_str() else {
                 continue;
             };
-            let pair = raw.split(';').next().unwrap_or_default().trim();
+            let mut pieces = raw.split(';');
+            let pair = pieces.next().unwrap_or_default().trim();
             let Some((name, value)) = pair.split_once('=') else {
                 continue;
             };
             let name = name.trim();
-            if name.is_empty() {
+            let value = value.trim();
+            if !valid_cookie_name(name) || !valid_cookie_value(value) {
                 continue;
             }
-            if value.trim().is_empty() {
-                values.remove(name);
-            } else {
-                values.insert(name.to_owned(), value.trim().to_owned());
+            let mut domain = host.clone();
+            let mut path = default_cookie_path(&request_path);
+            let mut secure = false;
+            let mut expired = false;
+            let mut reject = false;
+            for attribute in pieces {
+                let (key, raw_value) = attribute.split_once('=').unwrap_or((attribute, ""));
+                match key.trim().to_ascii_lowercase().as_str() {
+                    "domain" => {
+                        let candidate = raw_value
+                            .trim()
+                            .trim_start_matches('.')
+                            .to_ascii_lowercase();
+                        if candidate.is_empty() || !host_matches_domain(&host, &candidate) {
+                            reject = true;
+                        } else {
+                            domain = candidate;
+                        }
+                    }
+                    "path" => {
+                        let candidate = raw_value.trim();
+                        if candidate.starts_with('/') && valid_cookie_value(candidate) {
+                            path = candidate.to_owned();
+                        }
+                    }
+                    "secure" => secure = true,
+                    "max-age" => {
+                        if let Ok(seconds) = raw_value.trim().parse::<i64>() {
+                            expired = seconds <= 0;
+                        }
+                    }
+                    _ => {}
+                }
             }
+            if reject {
+                continue;
+            }
+            let key = cookie_key(&domain, &path, name);
+            if expired || value.is_empty() {
+                values.remove(&key);
+                continue;
+            }
+            values.insert(
+                key,
+                StoredCookie {
+                    name: name.to_owned(),
+                    value: value.to_owned(),
+                    domain,
+                    path,
+                    secure,
+                },
+            );
         }
     }
+}
+
+/// Build the request context a cookie jar needs from the configured origin
+/// plus the rendered request path, so `Domain`, `Path` and `Secure` can be
+/// evaluated against the real request.
+fn cookie_context(base: &hyper::Uri, rendered: &str) -> hyper::Uri {
+    let path = match rendered.split_once('?') {
+        Some((path, _)) => path,
+        None => rendered,
+    };
+    let path = if path.starts_with("http://") || path.starts_with("https://") {
+        url::Url::parse(path)
+            .map(|parsed| parsed.path().to_owned())
+            .unwrap_or_else(|_| "/".to_owned())
+    } else {
+        path.to_owned()
+    };
+    let path = if path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    };
+    let scheme = base.scheme_str().unwrap_or("http");
+    let authority = base
+        .authority()
+        .map(|authority| authority.to_string())
+        .unwrap_or_default();
+    format!("{scheme}://{authority}{path}")
+        .parse()
+        .unwrap_or_else(|_| base.clone())
+}
+
+fn cookie_key(domain: &str, path: &str, name: &str) -> String {
+    format!("{domain}\u{0}{path}\u{0}{name}")
+}
+
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
+}
+
+fn path_matches(cookie_path: &str, request_path: &str) -> bool {
+    if cookie_path == "/" || cookie_path == request_path {
+        return true;
+    }
+    request_path.starts_with(cookie_path)
+        && (cookie_path.ends_with('/') || request_path[cookie_path.len()..].starts_with('/'))
+}
+
+fn default_cookie_path(request_path: &str) -> String {
+    if !request_path.starts_with('/') {
+        return "/".to_owned();
+    }
+    match request_path.rfind('/') {
+        Some(0) | None => "/".to_owned(),
+        Some(index) => request_path[..index].to_owned(),
+    }
+}
+
+fn valid_cookie_name(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(ch))
+}
+
+fn valid_cookie_value(raw: &str) -> bool {
+    !raw.chars().any(|ch| {
+        let code = ch as u32;
+        ch == ';' || code < 0x20 || code == 0x7f || (0x80..=0x9f).contains(&code)
+    })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -333,7 +470,11 @@ impl Config {
             pinned,
             ndjson: cli.ndjson.as_ref().map(PathBuf::from),
             prometheus: cli.prometheus,
-            prometheus_token: cli.prometheus_token.clone(),
+            prometheus_token: cli.prometheus_token.clone().or_else(|| {
+                std::env::var("LAT_PROMETHEUS_TOKEN")
+                    .ok()
+                    .filter(|token| !token.is_empty())
+            }),
         })
     }
 
@@ -591,6 +732,7 @@ fn make_request(
             String::from_utf8_lossy(&cfg.body).into_owned(),
         ),
     };
+    let cookie_uri = cookie_context(&cfg.uri, &uri);
     let mut builder = Request::builder().method(method).uri(uri);
     for (name, value) in &cfg.headers {
         builder = builder.header(name.as_str(), value.as_str());
@@ -604,7 +746,7 @@ fn make_request(
         builder = builder.header(AUTHORIZATION, auth);
     }
     if let Some(jar) = &cfg.cookies {
-        if let Some(cookie) = jar.request_header() {
+        if let Some(cookie) = jar.request_header(&cookie_uri) {
             builder = builder.header(COOKIE, cookie);
         }
     }
@@ -635,6 +777,7 @@ async fn do_request(
         Ok(request) => request,
         Err(_) => return Outcome::Failure,
     };
+    let request_uri = cookie_context(&cfg.uri, &request.uri().to_string());
     let response = tokio::time::timeout(cfg.timeout, client.request(request)).await;
 
     let response = match response {
@@ -645,7 +788,7 @@ async fn do_request(
     let ttfb = started.elapsed();
     let status = response.status();
     if let Some(jar) = &cfg.cookies {
-        jar.store(response.headers());
+        jar.store(response.headers(), &request_uri);
     }
 
     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -783,6 +926,7 @@ async fn sampler(
 
     let mut samples = Vec::new();
     let mut previous_completed = 0u64;
+    let mut previous_errors = 0u64;
     let mut previous_second = 0.0f64;
 
     loop {
@@ -802,13 +946,16 @@ async fn sampler(
                     second,
                     completed: summary.completed,
                     rps: summary.completed.saturating_sub(previous_completed) as f64 / span,
-                    errors: summary.transport_errors,
+                    errors: summary
+                        .transport_errors
+                        .saturating_sub(previous_errors),
                     p50_ms: interval.p50,
                     p99_ms: interval.p99,
                     corrected_p50_ms: corrected.p50,
                     corrected_p99_ms: corrected.p99,
                 };
                 previous_completed = summary.completed;
+                previous_errors = summary.transport_errors;
                 previous_second = second;
                 let (blob_latency, blob_corrected) = if keep_blobs {
                     (
@@ -889,7 +1036,7 @@ pub async fn run(
 
 pub async fn run_data(
     cfg: Arc<Config>,
-    _deadline: Instant,
+    deadline: Instant,
     progress: Option<watch::Sender<Summary>>,
     keep_blobs: bool,
 ) -> Result<RunData> {
@@ -922,7 +1069,10 @@ pub async fn run_data(
     let plan = cfg.plan.clone();
     let warmup = plan.as_ref().map(|plan| plan.warmup).unwrap_or_default();
     let measure_start = started + warmup;
-    let end = measure_start + cfg.duration;
+    if deadline <= measure_start {
+        bail!("the run deadline expired before measurement started");
+    }
+    let end = deadline.min(measure_start + cfg.duration);
 
     let worker_count = match cfg.mode {
         Mode::Closed { concurrency } => {
@@ -1137,17 +1287,34 @@ async fn feed_open_loop(
         None => segments.push((measure_start, end, base_rate)),
     }
 
-    let pause = Duration::from_millis(1);
     for (segment_start, segment_end, rate) in segments {
+        if rate == 0 {
+            continue;
+        }
         let window = segment_end
             .saturating_duration_since(segment_start)
             .as_secs_f64();
         let total = (window * rate as f64).round() as u64;
         let mut issued = 0u64;
-        loop {
+        while issued < total {
+            let next_slot =
+                segment_start + Duration::from_secs_f64((issued + 1) as f64 / rate as f64);
             let now = Instant::now();
+            if now < next_slot {
+                // Sleep until the next scheduled slot instead of polling every
+                // millisecond; that keeps the emission instant precise.
+                tokio::time::sleep(next_slot - now).await;
+            }
+            let now = Instant::now();
+            if now >= segment_end {
+                break;
+            }
             let elapsed = now.saturating_duration_since(segment_start).as_secs_f64();
             let due = ((elapsed * rate as f64).floor() as u64).min(total);
+            if due <= issued {
+                tokio::time::sleep(Duration::from_micros(50)).await;
+                continue;
+            }
             while issued < due {
                 let scheduled =
                     segment_start + Duration::from_secs_f64((issued + 1) as f64 / rate as f64);
@@ -1156,18 +1323,6 @@ async fn feed_open_loop(
                 }
                 issued += 1;
             }
-            if issued >= total || now >= segment_end {
-                while issued < total {
-                    let scheduled =
-                        segment_start + Duration::from_secs_f64((issued + 1) as f64 / rate as f64);
-                    if tx.try_send(scheduled).is_err() {
-                        dropped.fetch_add(1, Ordering::Relaxed);
-                    }
-                    issued += 1;
-                }
-                break;
-            }
-            tokio::time::sleep(pause).await;
         }
     }
 }
@@ -1181,17 +1336,47 @@ mod tests {
     #[test]
     fn cookie_jar_round_trips_a_session_cookie() {
         let jar = CookieJar::default();
+        let uri: hyper::Uri = "http://127.0.0.1:8080/app/login".parse().unwrap();
         let mut headers = HeaderMap::new();
         headers.append(
             SET_COOKIE,
-            HeaderValue::from_static("session=abc; Path=/; HttpOnly"),
+            HeaderValue::from_static("session=abc; Path=/app; HttpOnly"),
         );
-        jar.store(&headers);
-        assert_eq!(jar.request_header().as_deref(), Some("session=abc"));
+        jar.store(&headers, &uri);
+        assert_eq!(jar.request_header(&uri).as_deref(), Some("session=abc"));
 
-        headers.append(SET_COOKIE, HeaderValue::from_static("session=; Max-Age=0"));
-        jar.store(&headers);
-        assert!(jar.request_header().is_none());
+        let other: hyper::Uri = "http://127.0.0.1:8080/other".parse().unwrap();
+        assert!(jar.request_header(&other).is_none());
+
+        let mut expired = HeaderMap::new();
+        expired.append(SET_COOKIE, HeaderValue::from_static("session=; Max-Age=0"));
+        jar.store(&expired, &uri);
+        assert!(jar.request_header(&uri).is_none());
+    }
+
+    #[test]
+    fn secure_cookies_stay_off_cleartext() {
+        let jar = CookieJar::default();
+        let https: hyper::Uri = "https://example.test/".parse().unwrap();
+        let http: hyper::Uri = "http://example.test/".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.append(SET_COOKIE, HeaderValue::from_static("token=abc; Secure"));
+        jar.store(&headers, &https);
+        assert!(jar.request_header(&http).is_none());
+        assert_eq!(jar.request_header(&https).as_deref(), Some("token=abc"));
+    }
+
+    #[test]
+    fn cookies_with_control_bytes_are_dropped() {
+        let jar = CookieJar::default();
+        let uri: hyper::Uri = "http://example.test/".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.append(
+            SET_COOKIE,
+            HeaderValue::from_bytes(b"evil=a\x1b[2J").unwrap(),
+        );
+        jar.store(&headers, &uri);
+        assert!(jar.request_header(&uri).is_none());
     }
 
     #[test]

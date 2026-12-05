@@ -73,6 +73,12 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if cli.timeout == 0 {
         bail!("timeout must be at least 1 second");
     }
+    if cli.shards == 0 {
+        bail!("--shards must be at least 1");
+    }
+    if cli.shard_total.is_some_and(|total| total == 0) {
+        bail!("--shard-total must be at least 1");
+    }
     if cli.client_cert.is_some() != cli.client_key.is_some() {
         bail!("--client-cert and --client-key must be provided together");
     }

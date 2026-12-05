@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -14,7 +16,11 @@ async fn main() -> ExitCode {
         Ok(code) => code,
         Err(err) => {
             eprintln!("lat: {err:#}");
-            ExitCode::FAILURE
+            if err.chain().any(|cause| cause.is::<clap::Error>()) {
+                ExitCode::from(64)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -108,7 +114,9 @@ async fn run() -> Result<ExitCode> {
         let mut terminal = ratatui::init();
         let result = drive_dashboard(&mut terminal, &target, &cfg, deadline, rx, handle).await;
         ratatui::restore();
-        result?
+        let (summary, quit) = result?;
+        interrupted = quit;
+        summary
     } else {
         eprintln!(
             "lat {} - {} | {} | {}",
@@ -178,7 +186,7 @@ async fn drive_dashboard(
     deadline: Instant,
     mut progress: tokio::sync::watch::Receiver<lat::metrics::Summary>,
     engine: tokio::task::JoinHandle<Result<lat::metrics::Summary>>,
-) -> Result<lat::metrics::Summary> {
+) -> Result<(lat::metrics::Summary, bool)> {
     use ratatui::crossterm::event::{self, Event, KeyCode, KeyModifiers};
     use std::time::Duration;
 
@@ -192,7 +200,7 @@ async fn drive_dashboard(
                         && key.modifiers.contains(KeyModifiers::CONTROL));
                 if quit {
                     engine.abort();
-                    anyhow::bail!("interrupted by user");
+                    return Ok((latest, true));
                 }
             }
         }
@@ -213,7 +221,7 @@ async fn drive_dashboard(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    engine.await?
+    engine.await?.map(|summary| (summary, false))
 }
 
 fn split(total: usize, index: usize, shards: usize) -> usize {

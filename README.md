@@ -200,7 +200,8 @@ passed, so `lat --rate 200 --json run.json` opens a form with those values.
 | History | enter load the saved configuration, r load and run, esc back |
 
 The headers field is a single line; separate multiple headers with `;`, for example
-`Accept: */*; X-Test: 1`.
+`Accept: */*; X-Test: 1`. A semicolon inside a value stays part of that value, so
+`Cookie: session=abc; theme=dark` is sent as one header.
 
 After you press start against a public host, the panel asks you to type the host name before
 any request is sent. Cancelling returns to the setup screen. Profiles drop `Authorization`,
@@ -210,8 +211,10 @@ save and tell you that they did.
 Press `Ctrl-C` during a plain run to stop early: the partial measurement is printed and the exit
 code is `130`.
 
-Every finished run is archived as JSON under `~/.lat/runs/` with the full configuration and
-the summary, which is what the history screen lists. The results screen writes JSON/CSV to the
+Every finished run is archived as JSON under `~/.lat/runs/` with the configuration and the
+summary, which is what the history screen lists. Credentials, secret headers and request
+bodies are redacted before they are stored; state files are created user-only (mode 0600 on
+Unix). The results screen writes JSON/CSV to the
 paths from the setup form; empty paths fall back to `lat-<timestamp>-report.json` and
 `lat-<timestamp>-timeline.csv`.
 
@@ -222,7 +225,7 @@ is printed and the optional JSON/CSV files are written.
 CSV columns:
 `second,completed,rps,errors,p50_ms,p99_ms,corrected_p50_ms,corrected_p99_ms`. The timeline is
 sampled every second with per-interval percentiles (only requests completed in that second), so
-runs shorter than one second produce a header-only file.
+a run shorter than one second produces a single row.
 
 Public hosts require typing the host name back:
 
@@ -277,7 +280,7 @@ child exports counters plus serialized HDR histograms, so p50/p99 and per-step s
 exact instead of being averaged. The merged timeline keeps one row per second.
 
 ```powershell
-lat http://127.0.0.1:8099/ --rate 20000 --workers 64 --shards 4 -d 10s --no-tui --json run.json
+lat http://127.0.0.1:8099/ --rate 20000 --unlimited --workers 64 --shards 4 -d 10s --no-tui --json run.json
 ```
 
 Limits: sharding currently supports plain runs only. `--scenario`, `--ndjson` and `--prometheus`
