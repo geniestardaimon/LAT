@@ -18,7 +18,16 @@ $api = if ($Version -eq "latest") {
 }
 
 Write-Host "Resolving $api"
-$release = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "lat-install" }
+$headers = @{ "User-Agent" = "lat-install" }
+$token = $env:GH_TOKEN
+if (-not $token) { $token = $env:GITHUB_TOKEN }
+if (-not $token -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+    $token = & gh auth token 2>$null
+}
+if ($token) {
+    $headers["Authorization"] = "Bearer $token"
+}
+$release = Invoke-RestMethod -Uri $api -Headers $headers
 $asset = $release.assets | Where-Object { $_.name -like "*$target.zip" } | Select-Object -First 1
 if (-not $asset) {
     throw "No Windows binary found in release $($release.tag_name)."
