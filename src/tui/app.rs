@@ -180,7 +180,11 @@ impl App {
                     self.form.next();
                 }
             }
-            KeyCode::Char(' ') if matches!(self.form.active, 1 | 12) => self.form.toggle_active(),
+            KeyCode::PageDown => self.form.switch_page(1),
+            KeyCode::PageUp => self.form.switch_page(0),
+            KeyCode::Char(' ') if matches!(self.form.active, 1 | 12 | 15 | 16 | 23) => {
+                self.form.toggle_active()
+            }
             _ => self.form.handle_key(key),
         }
     }
@@ -286,13 +290,12 @@ impl App {
                         return;
                     }
                 };
-                let (headers, removed) = form::strip_sensitive_headers(&data.headers);
-                let data = FormData { headers, ..data };
+                let (data, removed) = data.storage_safe();
                 self.profiles.profiles.insert(name.clone(), data);
                 match form::save_profiles(&self.profiles) {
                     Ok(()) => {
                         self.message = Some(if removed {
-                            format!("saved '{name}' without authorization/cookie headers")
+                            format!("saved '{name}' without credentials or secret headers")
                         } else {
                             format!("saved profile '{name}'")
                         });
@@ -437,11 +440,7 @@ impl App {
                 let _ = report::log_run_end(&target, &summary);
                 let mode = cfg.mode_label();
                 let mut notes = Vec::new();
-                let (archived_headers, _) = form::strip_sensitive_headers(&data.headers);
-                let archived = FormData {
-                    headers: archived_headers,
-                    ..data.clone()
-                };
+                let (archived, _) = data.storage_safe();
                 match form::archive_run(target.url.as_str(), &mode, &archived, &summary) {
                     Ok(path) => notes.push(format!(
                         "archived {}",

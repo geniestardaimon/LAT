@@ -742,8 +742,8 @@ fn collect(workers: &[SharedStats]) -> (WorkerStats, WindowStats) {
     for worker in workers {
         let mut state = worker.lock().expect("stats mutex poisoned");
         stats.merge(state.stats.clone());
-        let taken = std::mem::take(&mut state.window);
-        window.merge(&taken);
+        window.merge(&state.window);
+        state.window.reset();
     }
     (stats, window)
 }
@@ -991,6 +991,7 @@ async fn closed_worker(
     let plan = cfg.plan.clone();
     let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (index as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03);
     let mut data_index = 0usize;
+    let mut ready_at = Instant::now();
     while Instant::now() < end {
         if let Some(ramp) = plan.as_ref().and_then(|plan| plan.ramp.as_ref()) {
             let elapsed = Instant::now().saturating_duration_since(measure_start);
@@ -1005,21 +1006,23 @@ async fn closed_worker(
             _ => None,
         };
         let row = plan.as_ref().and_then(|plan| plan.row(data_index));
+        let now = Instant::now();
+        if now < ready_at {
+            tokio::time::sleep(ready_at - now).await;
+        }
         let request_started = Instant::now();
+        let scheduler_delay = request_started.saturating_duration_since(ready_at);
         let outcome = do_request(&client, &cfg, step, row).await;
         record(
             &stats,
             outcome,
-            Duration::ZERO,
+            scheduler_delay,
             step_index,
             request_started >= measure_start,
         );
         data_index += 1;
-        if let Some(think) = plan.as_ref().map(|plan| plan.think) {
-            if !think.is_zero() {
-                tokio::time::sleep(think).await;
-            }
-        }
+        let think = plan.as_ref().map(|plan| plan.think).unwrap_or_default();
+        ready_at = Instant::now() + think;
     }
 }
 

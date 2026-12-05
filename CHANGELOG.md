@@ -1,3 +1,14 @@
+## 1.1.0 - 2026-12-05
+
+- Configuration files: laost init [path] writes a starter laost.json; --config PATH loads
+  it with CLI > file > defaults precedence.
+- Interactive setup gained a second page (pgup/pgdn) for scenario, HTTP/2, TLS, proxy, auth,
+  cookie jar, HTML/baseline outputs and fail-on limits; profiles moved to schema v2 and strip
+  bearer/basic credentials and proxy userinfo on save.
+- Ctrl-C in plain mode prints the partial measurement and exits with code 130.
+- Closed-loop latency now records scheduler delay in queue_ms (coordinated-omission correction
+  equivalent); per-second histogram buffers are reused instead of reallocated.
+- Measurement contract 1.1 additions: exit 130, queue_ms semantics, sharded timeline merge.
 # Changelog
 
 ## 1.0.0 - 2026-12-05
@@ -17,3 +28,4 @@ First public release (codename koala).
 - Thresholds with exit code 2, secret redaction, public-target authorization gate and
   loopback-only metrics.
 - Measurement Contract v1 covering report schemas, exit codes and on-disk paths.
+

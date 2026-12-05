@@ -117,6 +117,8 @@ async fn closed_loop_reports_clean_stats() {
     );
     assert!(summary.latency_ms.p99 >= summary.latency_ms.p50);
     assert!(summary.latency_ms.max >= summary.latency_ms.p999);
+    assert!(summary.corrected_ms.p50 >= summary.latency_ms.p50);
+    assert!(summary.queue_ms.max < 1_000.0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

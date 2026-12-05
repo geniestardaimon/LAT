@@ -3,6 +3,7 @@ param(
     [int]$Rate = 500,
     [string]$Duration = "1h",
     [int]$SampleSeconds = 10,
+    [int]$WarmupSeconds = 300,
     [string]$Out = "bench/soak.csv",
     [string]$Json = "bench/soak.json"
 )
@@ -27,14 +28,32 @@ while (-not $process.HasExited) {
     Start-Sleep -Seconds $SampleSeconds
 }
 
-if ($process.ExitCode -ne 0) {
-    throw "laost exited with $($process.ExitCode)"
+$process.WaitForExit()
+$exitCode = $process.ExitCode
+if ($null -ne $exitCode -and $exitCode -ne 0) {
+    throw "laost exited with $exitCode"
 }
 
 $rows = Import-Csv $Out
-if ($rows.Count -ge 2) {
-    $first = [double]$rows[0].rss_bytes
-    $last = [double]$rows[-1].rss_bytes
-    $drift = if ($first -gt 0) { ($last - $first) / $first * 100 } else { 0 }
-    Write-Host ("samples: {0}, rss {1:N0} -> {2:N0} bytes, drift {3:N2}%" -f $rows.Count, $first, $last, $drift)
+if ($rows.Count -lt 2) {
+    throw "not enough samples in $Out"
+}
+$first = [double]$rows[0].rss_bytes
+$last = [double]$rows[-1].rss_bytes
+$warm = $rows | Where-Object { [int]$_.elapsed_s -ge $WarmupSeconds } | Select-Object -First 1
+$baseline = if ($warm) { [double]$warm.rss_bytes } else { $first }
+$drift = if ($baseline -gt 0) { ($last - $baseline) / $baseline * 100 } else { 0 }
+$peak = ($rows | ForEach-Object { [double]$_.rss_bytes } | Measure-Object -Maximum).Maximum
+$tailStart = [int]$rows[-1].elapsed_s - 300
+$tail = $rows | Where-Object { [int]$_.elapsed_s -ge $tailStart }
+$tailDrift = if ($tail.Count -ge 2) {
+    $tailFirst = [double]$tail[0].rss_bytes
+    ($last - $tailFirst) / $tailFirst * 100
+} else { 0 }
+
+Write-Host ("samples: {0}, rss {1:N0} -> {2:N0} bytes" -f $rows.Count, $first, $last)
+Write-Host ("warmup baseline at {0}s: {1:N0} bytes, drift {2:N2}%" -f $WarmupSeconds, $baseline, $drift)
+Write-Host ("last 5 min drift {0:N2}%, peak {1:N0} bytes" -f $tailDrift, $peak)
+if ([math]::Abs($drift) -gt 5) {
+    Write-Warning "RSS drift exceeds the 5% target"
 }

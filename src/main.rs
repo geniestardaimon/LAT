@@ -6,7 +6,7 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 
-use laost::{cli::Cli, engine, guard, report, threshold, tui};
+use laost::{cli::Cli, engine, form, guard, report, threshold, tui};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -20,7 +20,21 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<ExitCode> {
-    let cli = Cli::parse();
+    let arguments: Vec<String> = std::env::args().collect();
+    if arguments.get(1).map(String::as_str) == Some("init") {
+        let path = arguments
+            .get(2)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("laost.json"));
+        form::write_default_config(&path)?;
+        println!("wrote {}", path.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut cli = Cli::parse();
+    if let Some(path) = cli.config.clone() {
+        form::load_config(&path)?.apply_to_cli(&mut cli);
+    }
 
     if let Some(shell) = cli.completions {
         use clap::CommandFactory;
@@ -75,6 +89,7 @@ async fn run() -> Result<ExitCode> {
             .map(|plan| plan.warmup)
             .unwrap_or_default();
     let interactive = !cli.no_tui && std::io::stdout().is_terminal();
+    let mut interrupted = false;
 
     let summary = if interactive {
         let (tx, rx) = tokio::sync::watch::channel(laost::metrics::Summary::empty());
@@ -96,7 +111,19 @@ async fn run() -> Result<ExitCode> {
         if cfg.tls.insecure {
             eprintln!("warning: TLS certificate verification is disabled (--insecure)");
         }
-        engine::run(cfg.clone(), deadline, None).await?
+        let (tx, rx) = tokio::sync::watch::channel(laost::metrics::Summary::empty());
+        let engine_cfg = cfg.clone();
+        let mut handle =
+            tokio::spawn(async move { engine::run(engine_cfg, deadline, Some(tx)).await });
+        tokio::select! {
+            result = &mut handle => result.context("the engine task panicked")??,
+            _ = tokio::signal::ctrl_c() => {
+                handle.abort();
+                interrupted = true;
+                eprintln!("laost: interrupted; reporting the partial measurement");
+                rx.borrow().clone()
+            }
+        }
     };
 
     report::print_text(&target, &cfg, &summary);
@@ -115,7 +142,11 @@ async fn run() -> Result<ExitCode> {
         report::write_html(path, &target, &cfg, &summary)?;
     }
     let _ = report::log_run_end(&target, &summary);
-    Ok(report_breaches(&checks, &summary))
+    if interrupted {
+        Ok(ExitCode::from(130))
+    } else {
+        Ok(report_breaches(&checks, &summary))
+    }
 }
 
 fn report_breaches(checks: &[threshold::Check], summary: &laost::metrics::Summary) -> ExitCode {

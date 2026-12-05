@@ -9,3 +9,4 @@ AGENTS.md
 
 bench/*.json
 bench/*.csv
+bench/*.log

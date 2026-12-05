@@ -123,6 +123,21 @@ laost https://internal.example.com/ --ca-cert ca.pem --client-cert client.pem \
   --client-key client.key -c 10 -d 30s
 ```
 
+## Configuration file
+
+`laost init [path]` writes a starter `laost.json` (default `laost.json`, refuses to overwrite).
+`--config PATH` loads it; explicit CLI flags win, then the file, then built-in defaults. A flag
+left at its default value does not override the file.
+
+```powershell
+laost init
+laost --config laost.json
+laost --config laost.json --rate 500 -d 1m
+```
+
+The file mirrors the interactive form (target, mode, duration, headers, transport, scenario,
+outputs, limits). Unknown keys are ignored and `_comment` is free text.
+
 ## Advanced transport
 
 - HTTPS negotiates HTTP/2 or HTTP/1.1 through ALPN. `--http2` switches the client to
@@ -176,6 +191,7 @@ passed, so `laost --rate 200 --json run.json` opens a form with those values.
 | Screen | Keys |
 |---|---|
 | Setup | tab/up/down move, space toggle mode or ceilings, enter next, ctrl+s start, ctrl+o save profile, ctrl+p profiles, ctrl+h history, esc quit |
+| Setup page 2 | pgup/pgdn switches page; scenario, HTTP/2, TLS, proxy, auth, exports and fail-on |
 | Dashboard | q / ctrl-c stops the run |
 | Results | j save JSON, c save CSV, r run again, n new setup, h history, q quit |
 | Profiles | enter load, esc back |
@@ -186,7 +202,11 @@ The headers field is a single line; separate multiple headers with `;`, for exam
 
 After you press start against a public host, the panel asks you to type the host name before
 any request is sent. Cancelling returns to the setup screen. Profiles drop `Authorization`,
-`Cookie`, `Set-Cookie` and `X-Api-Key` headers on save and tell you that they did.
+`Cookie`, `Set-Cookie` and `X-Api-Key` headers, bearer/basic credentials and proxy userinfo on
+save and tell you that they did.
+
+Press `Ctrl-C` during a plain run to stop early: the partial measurement is printed and the exit
+code is `130`.
 
 Every finished run is archived as JSON under `~/.laost/runs/` with the full configuration and
 the summary, which is what the history screen lists. The results screen writes JSON/CSV to the

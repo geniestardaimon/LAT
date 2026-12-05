@@ -12,8 +12,9 @@ use ratatui::Frame;
 use crate::form::{FormData, RunMode};
 
 pub const START_FIELD: usize = 13;
-const FIELD_COUNT: usize = 14;
-const LABEL_WIDTH: usize = 16;
+const PAGE0: std::ops::RangeInclusive<usize> = 0..=13;
+const PAGE1: std::ops::RangeInclusive<usize> = 14..=26;
+const LABEL_WIDTH: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct FormState {
@@ -30,8 +31,22 @@ pub struct FormState {
     pub json_path: String,
     pub csv_path: String,
     pub unlimited: bool,
+    pub scenario: String,
+    pub http2: bool,
+    pub insecure: bool,
+    pub proxy: String,
+    pub ca_cert: String,
+    pub client_cert: String,
+    pub client_key: String,
+    pub bearer: String,
+    pub basic: String,
+    pub cookie_jar: bool,
+    pub html_path: String,
+    pub baseline: String,
+    pub fail_on: String,
     pub active: usize,
     pub cursor: usize,
+    pub page: usize,
     pub message: Option<String>,
 }
 
@@ -51,8 +66,22 @@ impl From<&FormData> for FormState {
             json_path: data.json_path.clone(),
             csv_path: data.csv_path.clone(),
             unlimited: data.unlimited,
+            scenario: data.scenario.clone(),
+            http2: data.http2,
+            insecure: data.insecure,
+            proxy: data.proxy.clone(),
+            ca_cert: data.ca_cert.clone(),
+            client_cert: data.client_cert.clone(),
+            client_key: data.client_key.clone(),
+            bearer: data.bearer.clone(),
+            basic: data.basic.clone(),
+            cookie_jar: data.cookie_jar,
+            html_path: data.html_path.clone(),
+            baseline: data.baseline.clone(),
+            fail_on: data.fail_on.clone(),
             active: 0,
             cursor: 0,
+            page: 0,
             message: None,
         }
     }
@@ -80,12 +109,33 @@ impl FormState {
             10 => "json report",
             11 => "csv timeline",
             12 => "unlimited",
+            14 => "scenario file",
+            15 => "http2",
+            16 => "insecure TLS",
+            17 => "proxy URL",
+            18 => "CA certificate",
+            19 => "client certificate",
+            20 => "client key",
+            21 => "bearer token",
+            22 => "basic user:pass",
+            23 => "cookie jar",
+            24 => "html report",
+            25 => "baseline json",
+            26 => "fail-on limits",
             _ => "",
         }
     }
 
+    fn bounds(&self) -> std::ops::RangeInclusive<usize> {
+        if self.page == 0 {
+            PAGE0
+        } else {
+            PAGE1
+        }
+    }
+
     fn is_text(&self, index: usize) -> bool {
-        !matches!(index, 1 | 12 | START_FIELD)
+        !matches!(index, 1 | 12 | 15 | 16 | 23 | START_FIELD)
     }
 
     fn text(&self, index: usize) -> &str {
@@ -101,6 +151,16 @@ impl FormState {
             9 => &self.timeout_s,
             10 => &self.json_path,
             11 => &self.csv_path,
+            14 => &self.scenario,
+            17 => &self.proxy,
+            18 => &self.ca_cert,
+            19 => &self.client_cert,
+            20 => &self.client_key,
+            21 => &self.bearer,
+            22 => &self.basic,
+            24 => &self.html_path,
+            25 => &self.baseline,
+            26 => &self.fail_on,
             _ => "",
         }
     }
@@ -118,12 +178,24 @@ impl FormState {
             9 => Some(&mut self.timeout_s),
             10 => Some(&mut self.json_path),
             11 => Some(&mut self.csv_path),
+            14 => Some(&mut self.scenario),
+            17 => Some(&mut self.proxy),
+            18 => Some(&mut self.ca_cert),
+            19 => Some(&mut self.client_cert),
+            20 => Some(&mut self.client_key),
+            21 => Some(&mut self.bearer),
+            22 => Some(&mut self.basic),
+            24 => Some(&mut self.html_path),
+            25 => Some(&mut self.baseline),
+            26 => Some(&mut self.fail_on),
             _ => None,
         }
     }
 
     pub fn select(&mut self, index: usize) {
-        self.active = index.min(START_FIELD);
+        let bounds = self.bounds();
+        let (start, end) = (*bounds.start(), *bounds.end());
+        self.active = index.clamp(start, end);
         self.cursor = if self.is_text(self.active) {
             self.text(self.active).len()
         } else {
@@ -132,13 +204,32 @@ impl FormState {
     }
 
     pub fn next(&mut self) {
-        let next = (self.active + 1) % FIELD_COUNT;
+        let bounds = self.bounds();
+        let (start, end) = (*bounds.start(), *bounds.end());
+        let next = if self.active >= end {
+            start
+        } else {
+            self.active + 1
+        };
         self.select(next);
     }
 
     pub fn previous(&mut self) {
-        let previous = (self.active + FIELD_COUNT - 1) % FIELD_COUNT;
+        let bounds = self.bounds();
+        let (start, end) = (*bounds.start(), *bounds.end());
+        let previous = if self.active <= start {
+            end
+        } else {
+            self.active - 1
+        };
         self.select(previous);
+    }
+
+    pub fn switch_page(&mut self, page: usize) {
+        self.page = page.min(1);
+        let bounds = self.bounds();
+        let start = *bounds.start();
+        self.select(start);
     }
 
     fn insert_char(&mut self, ch: char) {
@@ -198,7 +289,7 @@ impl FormState {
         }
         match key.code {
             KeyCode::Char(ch) => {
-                if matches!(self.active, 1 | 12) {
+                if matches!(self.active, 1 | 12 | 15 | 16 | 23) {
                     if ch == ' ' {
                         self.toggle_active();
                     }
@@ -227,6 +318,9 @@ impl FormState {
                 }
             }
             12 => self.unlimited = !self.unlimited,
+            15 => self.http2 = !self.http2,
+            16 => self.insecure = !self.insecure,
+            23 => self.cookie_jar = !self.cookie_jar,
             _ => {}
         }
     }
@@ -246,6 +340,19 @@ impl FormState {
             json_path: self.json_path.trim().to_owned(),
             csv_path: self.csv_path.trim().to_owned(),
             unlimited: self.unlimited,
+            scenario: self.scenario.trim().to_owned(),
+            http2: self.http2,
+            insecure: self.insecure,
+            proxy: self.proxy.trim().to_owned(),
+            ca_cert: self.ca_cert.trim().to_owned(),
+            client_cert: self.client_cert.trim().to_owned(),
+            client_key: self.client_key.trim().to_owned(),
+            bearer: self.bearer.trim().to_owned(),
+            basic: self.basic.trim().to_owned(),
+            cookie_jar: self.cookie_jar,
+            html_path: self.html_path.trim().to_owned(),
+            baseline: self.baseline.trim().to_owned(),
+            fail_on: self.fail_on.trim().to_owned(),
         })
     }
 }
@@ -272,6 +379,16 @@ fn visible_value(form: &FormState, index: usize, width: usize) -> String {
         } else {
             "off - safety ceilings apply".to_owned()
         }
+    } else if index == 15 {
+        toggle_label(form.http2, "http/2 forced", "auto (ALPN-aware)")
+    } else if index == 16 {
+        toggle_label(
+            form.insecure,
+            "on - verification disabled",
+            "off - verify certificates",
+        )
+    } else if index == 23 {
+        toggle_label(form.cookie_jar, "on", "off")
     } else if index == START_FIELD {
         "[ start the run ]".to_owned()
     } else {
@@ -289,6 +406,14 @@ fn visible_value(form: &FormState, index: usize, width: usize) -> String {
     let caret = before.saturating_sub(start).min(chars.len());
     chars.insert(caret, '▏');
     chars.into_iter().collect()
+}
+
+fn toggle_label(on: bool, yes: &str, no: &str) -> String {
+    if on {
+        format!("on - {yes}")
+    } else {
+        format!("off - {no}")
+    }
 }
 
 fn truncate(raw: &str, width: usize) -> String {
@@ -328,7 +453,10 @@ pub fn draw(frame: &mut Frame, form: &FormState) {
             Span::raw(format!("{}  interactive setup", crate::VERSION)),
         ]),
         Line::from(Span::styled(
-            "step 1/3 - describe the run; the authorization check comes next",
+            format!(
+                "step 1/3 - describe the run; page {}/2 (pgup/pgdn)",
+                form.page + 1
+            ),
             Style::default().fg(Color::DarkGray),
         )),
     ])
@@ -336,8 +464,8 @@ pub fn draw(frame: &mut Frame, form: &FormState) {
     frame.render_widget(header, chunks[0]);
 
     let value_width = (area.width as usize).saturating_sub(LABEL_WIDTH + 6);
-    let mut lines = Vec::with_capacity(FIELD_COUNT);
-    for index in 0..FIELD_COUNT {
+    let mut lines = Vec::with_capacity(PAGE1.end() - PAGE0.start() + 1);
+    for index in form.bounds() {
         let label = format!("{:<LABEL_WIDTH$}", FormState::label(index));
         let value = visible_value(form, index, value_width);
         let selected = form.active == index;
@@ -383,7 +511,7 @@ pub fn draw(frame: &mut Frame, form: &FormState) {
 
     let hints = Paragraph::new(vec![
         Line::from(Span::styled(
-            "tab/up/down move   space toggle   enter next   ctrl+s start",
+            "tab/up/down move   pgup/pgdn page   space toggle   enter next   ctrl+s start",
             Style::default().fg(Color::DarkGray),
         )),
         Line::from(Span::styled(

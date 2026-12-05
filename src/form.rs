@@ -19,6 +19,7 @@ pub enum RunMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FormData {
     pub target: String,
     pub mode: RunMode,
@@ -33,6 +34,19 @@ pub struct FormData {
     pub json_path: String,
     pub csv_path: String,
     pub unlimited: bool,
+    pub scenario: String,
+    pub http2: bool,
+    pub insecure: bool,
+    pub proxy: String,
+    pub ca_cert: String,
+    pub client_cert: String,
+    pub client_key: String,
+    pub bearer: String,
+    pub basic: String,
+    pub cookie_jar: bool,
+    pub html_path: String,
+    pub baseline: String,
+    pub fail_on: String,
 }
 
 impl Default for FormData {
@@ -51,6 +65,19 @@ impl Default for FormData {
             json_path: String::new(),
             csv_path: String::new(),
             unlimited: false,
+            scenario: String::new(),
+            http2: false,
+            insecure: false,
+            proxy: String::new(),
+            ca_cert: String::new(),
+            client_cert: String::new(),
+            client_key: String::new(),
+            bearer: String::new(),
+            basic: String::new(),
+            cookie_jar: false,
+            html_path: String::new(),
+            baseline: String::new(),
+            fail_on: String::new(),
         }
     }
 }
@@ -80,6 +107,35 @@ impl FormData {
             json_path: cli.json.clone().unwrap_or_default(),
             csv_path: cli.csv.clone().unwrap_or_default(),
             unlimited: cli.unlimited,
+            scenario: cli
+                .scenario
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            http2: cli.http2,
+            insecure: cli.insecure,
+            proxy: cli.proxy.clone().unwrap_or_default(),
+            ca_cert: cli
+                .ca_cert
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            client_cert: cli
+                .client_cert
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            client_key: cli
+                .client_key
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            bearer: cli.bearer.clone().unwrap_or_default(),
+            basic: cli.basic.clone().unwrap_or_default(),
+            cookie_jar: cli.cookie_jar,
+            html_path: cli.html.clone().unwrap_or_default(),
+            baseline: cli.baseline.clone().unwrap_or_default(),
+            fail_on: cli.fail_on.join("; "),
         }
     }
 
@@ -99,7 +155,8 @@ impl FormData {
             rate: (self.mode == RunMode::Open).then_some(self.rate),
             workers: self.workers,
             duration: Duration::from_secs(self.duration_s),
-            scenario: None,
+            scenario: non_empty(&self.scenario).map(PathBuf::from),
+            config: None,
             method: method.to_owned(),
             headers,
             body: (!self.body.is_empty()).then(|| self.body.clone()),
@@ -107,8 +164,8 @@ impl FormData {
             json: non_empty(&self.json_path),
             csv: non_empty(&self.csv_path),
             ndjson: None,
-            html: None,
-            baseline: None,
+            html: non_empty(&self.html_path),
+            baseline: non_empty(&self.baseline),
             prometheus: None,
             completions: None,
             man: false,
@@ -119,21 +176,175 @@ impl FormData {
             unlimited: self.unlimited,
             assume_authorized: false,
             no_tui: true,
-            fail_on: Vec::new(),
-            http2: false,
-            proxy: None,
-            insecure: false,
-            ca_cert: None,
-            client_cert: None,
-            client_key: None,
-            cookie_jar: false,
-            bearer: None,
-            basic: None,
+            fail_on: split_headers(&self.fail_on),
+            http2: self.http2,
+            proxy: non_empty(&self.proxy),
+            insecure: self.insecure,
+            ca_cert: non_empty(&self.ca_cert).map(PathBuf::from),
+            client_cert: non_empty(&self.client_cert).map(PathBuf::from),
+            client_key: non_empty(&self.client_key).map(PathBuf::from),
+            cookie_jar: self.cookie_jar,
+            bearer: non_empty(&self.bearer),
+            basic: non_empty(&self.basic),
         })
     }
 
     pub fn headers_list(&self) -> Vec<String> {
         split_headers(&self.headers)
+    }
+
+    /// Copy for profiles and run archives: credentials and secret headers never persist.
+    pub fn storage_safe(&self) -> (Self, bool) {
+        let (headers, removed_headers) = strip_sensitive_headers(&self.headers);
+        let removed = removed_headers
+            || !self.bearer.is_empty()
+            || !self.basic.is_empty()
+            || proxy_has_userinfo(&self.proxy);
+        let proxy = strip_proxy_userinfo(&self.proxy);
+        (
+            Self {
+                headers,
+                proxy,
+                bearer: String::new(),
+                basic: String::new(),
+                ..self.clone()
+            },
+            removed,
+        )
+    }
+}
+
+fn proxy_has_userinfo(proxy: &str) -> bool {
+    proxy
+        .split_once("://")
+        .map(|(_, rest)| rest.split('/').next().unwrap_or_default().contains('@'))
+        .unwrap_or(false)
+}
+
+fn strip_proxy_userinfo(proxy: &str) -> String {
+    match proxy.split_once("://") {
+        Some((scheme, rest)) if rest.contains('@') => {
+            let host = rest.rsplit('@').next().unwrap_or(rest);
+            format!("{scheme}://{host}")
+        }
+        _ => proxy.to_owned(),
+    }
+}
+
+pub const CONFIG_COMMENT: &str =
+    "LAoST run configuration. CLI flags win, then this file, then defaults.";
+
+pub fn load_config(path: &Path) -> Result<FormData> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("could not read the config file {}", path.display()))?;
+    let mut value: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("{} is not valid JSON", path.display()))?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("_comment");
+    }
+    serde_json::from_value(value)
+        .with_context(|| format!("{} does not match the LAoST config schema", path.display()))
+}
+
+pub fn write_default_config(path: &Path) -> Result<()> {
+    if path.exists() {
+        bail!("{} already exists", path.display());
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let data = FormData::default();
+    let mut value = serde_json::to_value(&data)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "_comment".to_owned(),
+            serde_json::Value::String(CONFIG_COMMENT.to_owned()),
+        );
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&value)?)
+        .with_context(|| format!("could not write {}", path.display()))
+}
+
+impl FormData {
+    /// Fill CLI fields the user left at their built-in default. Explicit flags win.
+    pub fn apply_to_cli(&self, cli: &mut Cli) {
+        if cli.target.is_none() && !self.target.trim().is_empty() {
+            cli.target = Some(self.target.trim().to_owned());
+        }
+        if self.mode == RunMode::Open && cli.rate.is_none() {
+            cli.rate = Some(self.rate.max(1));
+        }
+        if cli.concurrency == 10 && self.concurrency != 10 {
+            cli.concurrency = self.concurrency;
+        }
+        if cli.workers == 64 && self.workers != 64 {
+            cli.workers = self.workers;
+        }
+        if cli.duration == Duration::from_secs(10) && self.duration_s != 10 {
+            cli.duration = Duration::from_secs(self.duration_s);
+        }
+        if cli.method == "GET" && !self.method.trim().is_empty() && self.method != "GET" {
+            cli.method = self.method.trim().to_owned();
+        }
+        if cli.headers.is_empty() {
+            cli.headers = self.headers_list();
+        }
+        if cli.body.is_none() && !self.body.is_empty() {
+            cli.body = Some(self.body.clone());
+        }
+        if cli.timeout == 10 && self.timeout_s != 10 {
+            cli.timeout = self.timeout_s;
+        }
+        if cli.json.is_none() {
+            cli.json = non_empty(&self.json_path);
+        }
+        if cli.csv.is_none() {
+            cli.csv = non_empty(&self.csv_path);
+        }
+        if cli.html.is_none() {
+            cli.html = non_empty(&self.html_path);
+        }
+        if cli.baseline.is_none() {
+            cli.baseline = non_empty(&self.baseline);
+        }
+        if cli.scenario.is_none() {
+            cli.scenario = non_empty(&self.scenario).map(PathBuf::from);
+        }
+        if !cli.unlimited && self.unlimited {
+            cli.unlimited = true;
+        }
+        if !cli.http2 && self.http2 {
+            cli.http2 = true;
+        }
+        if !cli.insecure && self.insecure {
+            cli.insecure = true;
+        }
+        if cli.proxy.is_none() {
+            cli.proxy = non_empty(&self.proxy);
+        }
+        if cli.ca_cert.is_none() {
+            cli.ca_cert = non_empty(&self.ca_cert).map(PathBuf::from);
+        }
+        if cli.client_cert.is_none() {
+            cli.client_cert = non_empty(&self.client_cert).map(PathBuf::from);
+        }
+        if cli.client_key.is_none() {
+            cli.client_key = non_empty(&self.client_key).map(PathBuf::from);
+        }
+        if !cli.cookie_jar && self.cookie_jar {
+            cli.cookie_jar = true;
+        }
+        if cli.bearer.is_none() {
+            cli.bearer = non_empty(&self.bearer);
+        }
+        if cli.basic.is_none() {
+            cli.basic = non_empty(&self.basic);
+        }
+        if cli.fail_on.is_empty() {
+            cli.fail_on = split_headers(&self.fail_on);
+        }
     }
 }
 
@@ -233,7 +444,9 @@ pub fn save_profiles_to(profiles: &Profiles, path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_string_pretty(profiles)?;
+    let mut profiles = profiles.clone();
+    profiles.version = profiles.version.max(2);
+    let json = serde_json::to_string_pretty(&profiles)?;
     let temporary = path.with_extension("json.tmp");
     std::fs::write(&temporary, json)
         .with_context(|| format!("could not write {}", temporary.display()))?;
@@ -413,5 +626,80 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].target, "http://b/");
         std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+    use clap::Parser;
+
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("laost-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn config_defaults_fill_missing_fields() {
+        let path = temp("config.json");
+        std::fs::write(
+            &path,
+            r#"{"target":"http://127.0.0.1:9/","rate":42,"_comment":"hi"}"#,
+        )
+        .unwrap();
+        let data = load_config(&path).unwrap();
+        assert_eq!(data.target, "http://127.0.0.1:9/");
+        assert_eq!(data.rate, 42);
+        assert_eq!(data.concurrency, 10);
+        assert_eq!(data.method, "GET");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn cli_values_win_over_config() {
+        let path = temp("precedence.json");
+        std::fs::write(&path, r#"{"target":"http://config/","concurrency":40}"#).unwrap();
+        let data = load_config(&path).unwrap();
+        let mut cli = Cli::parse_from(["laost", "http://cli/", "-c", "25"]);
+        data.apply_to_cli(&mut cli);
+        assert_eq!(cli.target.as_deref(), Some("http://cli/"));
+        assert_eq!(cli.concurrency, 25);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn init_refuses_to_overwrite() {
+        let path = temp("init.json");
+        std::fs::write(&path, "{}").unwrap();
+        assert!(write_default_config(&path).is_err());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn storage_safe_strips_credentials() {
+        let data = FormData {
+            headers: "Authorization: Bearer x; Accept: */*".to_owned(),
+            bearer: "secret".to_owned(),
+            proxy: "http://user:pass@127.0.0.1:8080".to_owned(),
+            ..FormData::default()
+        };
+        let (safe, removed) = data.storage_safe();
+        assert!(removed);
+        assert!(safe.bearer.is_empty());
+        assert_eq!(safe.proxy, "http://127.0.0.1:8080");
+        assert!(!safe.headers.contains("Authorization"));
+    }
+
+    #[test]
+    fn v1_profiles_still_load() {
+        let path = temp("profiles-v1.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"profiles":{"old":{"target":"http://x/","mode":"closed","concurrency":10,"rate":100,"workers":64,"duration_s":10,"method":"GET","headers":"","body":"","timeout_s":10,"json_path":"","csv_path":"","unlimited":false}}}"#,
+        )
+        .unwrap();
+        let profiles = load_profiles_from(&path).unwrap();
+        assert_eq!(profiles.version, 1);
+        assert!(profiles.profiles.contains_key("old"));
+        std::fs::remove_file(path).ok();
     }
 }

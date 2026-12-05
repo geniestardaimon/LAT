@@ -90,3 +90,11 @@ stripped from profiles and archives. The manifest hashes header names only.
 
 `cargo test` must keep the golden fixtures green, and CI must stay green on
 Windows, Linux and macOS with `cargo deny check`.
+
+## 1.1 additions
+
+- Exit code 130 reports an operator interrupt (Ctrl-C) with a partial summary.
+- queue_ms is the coordinated-omission delay in open-loop runs and the scheduler delay in
+  closed-loop runs. Percentiles are interval-based in both modes.
+- Sharded runs merge interval histograms sample by sample; the timeline keeps one row per
+  second of the slowest shard.

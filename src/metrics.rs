@@ -144,6 +144,15 @@ impl WindowStats {
         let _ = self.corrected_us.add(&other.corrected_us);
         let _ = self.queue_us.add(&other.queue_us);
     }
+
+    pub fn reset(&mut self) {
+        self.started = Instant::now();
+        self.completed = 0;
+        self.errors = 0;
+        self.latency_us.reset();
+        self.corrected_us.reset();
+        self.queue_us.reset();
+    }
 }
 
 fn to_micros(duration: Duration) -> u64 {

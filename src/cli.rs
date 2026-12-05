@@ -35,6 +35,10 @@ pub struct Cli {
     #[arg(long, value_name = "PATH")]
     pub scenario: Option<PathBuf>,
 
+    /// JSON config file with defaults; explicit CLI flags win.
+    #[arg(long, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+
     /// HTTP method.
     #[arg(short = 'm', long, default_value = "GET")]
     pub method: String,
