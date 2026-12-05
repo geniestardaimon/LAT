@@ -188,6 +188,8 @@ origin; the file carries data only, never code.
 Running `laost` with no target opens the setup screen. It is pre-filled from any flags you
 passed, so `laost --rate 200 --json run.json` opens a form with those values.
 
+![live dashboard](docs/assets/dashboard.svg)
+
 | Screen | Keys |
 |---|---|
 | Setup | tab/up/down move, space toggle mode or ceilings, enter next, ctrl+s start, ctrl+o save profile, ctrl+p profiles, ctrl+h history, esc quit |

@@ -1,5 +1,5 @@
 mod app;
-mod dashboard;
+pub mod dashboard;
 mod results;
 mod setup;
 

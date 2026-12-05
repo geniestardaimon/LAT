@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="510" viewBox="0 0 920 510">
+<rect width="920" height="510" fill="#101418"/>
+<g font-family="Consolas, Menlo, monospace" font-size="15" fill="#d7dde3">
+<text x="12" y="24" xml:space="preserve">┌ session ─────────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12" y="40" xml:space="preserve">│LAoST 1.0.0  authorized load analysis                                                             │</text>
+<text x="12" y="56" xml:space="preserve">│target http://127.0.0.1:8099/   |   open-loop, 500 rps, 64 workers   |   auto (ALPN-aware)        │</text>
+<text x="12" y="72" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<text x="12" y="88" xml:space="preserve">┌ live ────────────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12" y="104" xml:space="preserve">│    500.0 req/s          5000 completed         0 errors     250.0 KiB/s                          │</text>
+<text x="12" y="120" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<text x="12" y="136" xml:space="preserve">┌ latency (ms) ────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12" y="152" xml:space="preserve">│metric     p50        p90        p99        p99.9      min        mean       stdev      max       │</text>
+<text x="12" y="168" xml:space="preserve">│total      0.87       1.23       1.31       1.32       0.42       0.87       0.26       1.32      │</text>
+<text x="12" y="184" xml:space="preserve">│ttfb       0.43       0.61       0.66       0.66       0.21       0.43       0.13       0.66      │</text>
+<text x="12" y="200" xml:space="preserve">│corrected  8.87       9.23       9.31       9.32       8.42       8.87       0.26       9.32      │</text>
+<text x="12" y="216" xml:space="preserve">│                                                                                                  │</text>
+<text x="12" y="232" xml:space="preserve">│                                                                                                  │</text>
+<text x="12" y="248" xml:space="preserve">│                                                                                                  │</text>
+<text x="12" y="264" xml:space="preserve">│                                                                                                  │</text>
+<text x="12" y="280" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<text x="12" y="296" xml:space="preserve">┌ status codes ────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12" y="312" xml:space="preserve">│200 = 5000                                                                                        │</text>
+<text x="12" y="328" xml:space="preserve">│                                                                                                  │</text>
+<text x="12" y="344" xml:space="preserve">│                                                                                                  │</text>
+<text x="12" y="360" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<text x="12" y="376" xml:space="preserve">┌ progress ────────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12" y="392" xml:space="preserve">│█████████████████████████████████10.0s / 30.0s   remaining 20.0s                                  │</text>
+<text x="12" y="408" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<text x="12" y="424" xml:space="preserve">┌ trend (req/s) ───────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12" y="440" xml:space="preserve">│▆▆▇▇▇▇██▇▇▇▇▆▆▅▅▅▄▄▄▄▄▅▅▅▆▆▇▇▇▇██▇▇▇▇▆▆▅▅▅▄▄▄▄▄▅▅▅▆▆▇▇▇▇██▇▇▇▇▆▆▅▅▅▄▄▄▄▄▅▅▅▆▆▇▇▇                  │</text>
+<text x="12" y="456" xml:space="preserve">│████████████████████████████████████████████████████████████████████████████████                  │</text>
+<text x="12" y="472" xml:space="preserve">│████████████████████████████████████████████████████████████████████████████████                  │</text>
+<text x="12" y="488" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+</g>
+</svg>
