@@ -49,3 +49,10 @@ Security hardening from an independent review:
   data directories during migration.
 - Warn when --unlimited is combined with --assume-authorized.
 - Pin GitHub Actions to commit SHAs and publish releases as drafts, then flip them live.
+
+## 1.1.2 - 2026-12-05
+
+- Bound the accumulated parsed duration to 24 hours and guard the sum against overflow, so a
+  crafted unit sequence can no longer panic the parser.
+- Document the remaining trust boundaries: shard credentials via environment variables,
+  loopback-only unauthenticated metrics, and the unlimited/assume-authorized combination.

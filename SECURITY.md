@@ -33,3 +33,11 @@ and unknown registries.
 Install scripts download the archive and SHA256SUMS from the same GitHub release, so the
 checksum protects against a corrupted download, not against a compromised release. Verify the
 release tag; for high-assurance use, build from source or check the tag source.
+
+## Residual boundaries
+
+- Sharded runs pass credentials to child processes through environment variables; other processes
+  running as the same user can read them. Run untrusted targets under a dedicated account.
+- The Prometheus listener binds to loopback only and has no authentication.
+- --unlimited combined with --assume-authorized removes every rate, concurrency and duration
+  ceiling and the public-target confirmation. Use it only for targets you control.

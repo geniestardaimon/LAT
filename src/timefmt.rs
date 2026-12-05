@@ -33,7 +33,12 @@ pub fn parse(input: &str) -> Result<Duration, String> {
             "d" => value * 86_400.0,
             _ => return Err(format!("unknown duration unit '{unit}'")),
         };
-        total += Duration::from_secs_f64(seconds);
+        total = total
+            .checked_add(Duration::from_secs_f64(seconds))
+            .ok_or_else(|| format!("duration '{input}' is too long"))?;
+        if total > Duration::from_secs(86_400) {
+            return Err(format!("duration '{input}' exceeds 24 hours"));
+        }
         rest = tail.trim_start();
     }
     Ok(total)
@@ -103,6 +108,13 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(10)), "10s");
         assert_eq!(format_duration(Duration::from_secs(3600)), "1h");
         assert_eq!(format_duration(Duration::from_millis(1500)), "1500ms");
+    }
+
+    #[test]
+    fn rejects_overflowing_duration_sequences() {
+        let huge = "1000000000000d".repeat(250);
+        assert!(parse(&huge).is_err());
+        assert_eq!(parse("1m30s").unwrap(), Duration::from_secs(90));
     }
 
     #[test]
