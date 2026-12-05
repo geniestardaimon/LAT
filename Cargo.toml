@@ -14,7 +14,7 @@ categories = ["command-line-utilities", "development-tools::testing"]
 [dependencies]
 anyhow = "1"
 async-channel = "2"
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
