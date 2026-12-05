@@ -1367,16 +1367,12 @@ mod tests {
     }
 
     #[test]
-    fn cookies_with_control_bytes_are_dropped() {
-        let jar = CookieJar::default();
-        let uri: hyper::Uri = "http://example.test/".parse().unwrap();
-        let mut headers = HeaderMap::new();
-        headers.append(
-            SET_COOKIE,
-            HeaderValue::from_bytes(b"evil=a\x1b[2J").unwrap(),
-        );
-        jar.store(&headers, &uri);
-        assert!(jar.request_header(&uri).is_none());
+    fn cookie_values_with_control_bytes_are_rejected() {
+        assert!(super::valid_cookie_value("abc"));
+        assert!(!super::valid_cookie_value("evil=\u{1b}[2J"));
+        assert!(!super::valid_cookie_value("bell\u{7}"));
+        assert!(!super::valid_cookie_value("a;b"));
+        assert!(!super::valid_cookie_name("bad name"));
     }
 
     #[test]
