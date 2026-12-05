@@ -52,7 +52,28 @@ authorized for automation), and every run is logged locally.
   server (`cargo run --release --example echo_server`)
 - Safety ceilings: 1000 rps, 50 connections, 256 workers, 600 s; `--unlimited` lifts them
 
-## Build
+## Install
+
+Release binaries are attached to every tag: https://github.com/geniestardaimon/LAoST/releases
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/geniestardaimon/LAoST/main/scripts/install.ps1 | iex
+```
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/geniestardaimon/LAoST/main/scripts/install.sh | sh
+```
+
+The scripts download the latest release asset, verify it against `SHA256SUMS`, and install to
+`%LOCALAPPDATA%\LAoST` or `~/.local/bin` (`INSTALL_DIR` overrides the latter). Release binaries
+are not code-signed, so macOS Gatekeeper and Windows SmartScreen may warn; build from source if
+that is a problem.
+
+## Build from source
 
 ```powershell
 cargo build --release

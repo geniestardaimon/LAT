@@ -6,7 +6,8 @@ use clap::Parser;
 #[derive(Debug, Parser)]
 #[command(
     name = "laost",
-    version,
+    version = crate::VERSION,
+    long_version = crate::LONG_VERSION,
     about = "LAoST - authorized load analysis. Measures, never crashes."
 )]
 pub struct Cli {

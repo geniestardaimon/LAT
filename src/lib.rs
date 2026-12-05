@@ -13,3 +13,4 @@ pub mod timefmt;
 pub mod tui;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("LAOST_COMMIT"), ")");
