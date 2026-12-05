@@ -135,6 +135,7 @@ async fn run() -> Result<ExitCode> {
         }
     };
 
+    record_run(&cli, &target, &cfg, &summary);
     report::print_text(&target, &cfg, &summary);
     if let Some(path) = cli.baseline.as_deref() {
         for line in report::compare_baseline(path, &summary)? {
@@ -453,6 +454,7 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
 
     let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
     let _ = report::log_run_start(&target, &cfg);
+    record_run(&cli, &target, &cfg, &summary);
     report::print_text(&target, &cfg, &summary);
     if let Some(path) = cli.baseline.as_deref() {
         for line in report::compare_baseline(path, &summary)? {
@@ -545,4 +547,15 @@ mod argv_tests {
         assert!(!args.iter().any(|arg| arg.contains("secret-body")));
         assert!(!args.iter().any(|arg| arg == "-H" || arg == "-b"));
     }
+}
+
+fn record_run(
+    cli: &Cli,
+    target: &guard::Target,
+    cfg: &engine::Config,
+    summary: &lat::metrics::Summary,
+) {
+    let data = form::FormData::from_cli(cli);
+    let (archived, _) = data.storage_safe();
+    let _ = form::archive_run(target.url.as_str(), &cfg.mode_label(), &archived, summary);
 }
