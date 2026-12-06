@@ -2,9 +2,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::metrics::WorkerStats;
+
+/// Cap on a single message and frame accepted from the server.
+const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+const MAX_FRAME_BYTES: usize = 256 * 1024;
 
 /// One WebSocket worker: connects once, then measures the round trip of every
 /// message it sends until the run ends. Ping and pong frames are skipped.
@@ -19,8 +24,16 @@ pub async fn worker(
 
     while Instant::now() < end {
         if socket.is_none() {
-            match tokio::time::timeout(timeout, tokio_tungstenite::connect_async(url.as_str()))
-                .await
+            let config = WebSocketConfig {
+                max_message_size: Some(MAX_MESSAGE_BYTES),
+                max_frame_size: Some(MAX_FRAME_BYTES),
+                ..WebSocketConfig::default()
+            };
+            match tokio::time::timeout(
+                timeout,
+                tokio_tungstenite::connect_async_with_config(url.as_str(), Some(config), false),
+            )
+            .await
             {
                 Ok(Ok((stream, _))) => socket = Some(stream),
                 _ => {

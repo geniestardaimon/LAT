@@ -554,9 +554,15 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
         children.push((index, child));
     }
 
-    for (index, mut child) in children {
+    let mut pending: std::collections::VecDeque<(usize, std::process::Child)> = children.into();
+    while let Some((index, mut child)) = pending.pop_front() {
         let status = child.wait()?;
         if !status.success() {
+            // Do not leave the sibling shards running after a failure.
+            for (_, mut rest) in pending.drain(..) {
+                let _ = rest.kill();
+                let _ = rest.wait();
+            }
             bail!("shard {index} exited with {status}");
         }
     }

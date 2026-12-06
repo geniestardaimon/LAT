@@ -19,25 +19,37 @@ pub struct Stage {
     pub target: u64,
 }
 
+/// Maximum number of ramp stages a scenario may declare.
+const MAX_RAMP_STAGES: usize = 1_000;
+
 #[derive(Debug, Clone)]
 pub struct Ramp {
     pub stages: Vec<Stage>,
+    /// Cumulative end instant of every stage, used for the O(log n) lookup.
+    boundaries: Vec<Duration>,
 }
 
 impl Ramp {
+    pub fn new(stages: Vec<Stage>) -> Self {
+        let mut boundaries = Vec::with_capacity(stages.len());
+        let mut total = Duration::ZERO;
+        for stage in &stages {
+            total += stage.duration;
+            boundaries.push(total);
+        }
+        Self { stages, boundaries }
+    }
+
     pub fn total(&self) -> Duration {
-        self.stages.iter().map(|stage| stage.duration).sum()
+        self.boundaries.last().copied().unwrap_or_default()
     }
 
     pub fn target_at(&self, elapsed: Duration) -> u64 {
-        let mut boundary = Duration::ZERO;
-        for stage in &self.stages {
-            boundary += stage.duration;
-            if elapsed < boundary {
-                return stage.target;
-            }
+        let index = self.boundaries.partition_point(|end| *end <= elapsed);
+        match self.stages.get(index) {
+            Some(stage) => stage.target,
+            None => self.stages.last().map(|stage| stage.target).unwrap_or(1),
         }
-        self.stages.last().map(|stage| stage.target).unwrap_or(1)
     }
 
     pub fn max_target(&self) -> u64 {
@@ -300,6 +312,9 @@ fn parse_duration(raw: &str) -> Result<Duration> {
 }
 
 fn build_ramp(stages: &[StageFile], cli: &Cli) -> Result<Ramp> {
+    if stages.len() > MAX_RAMP_STAGES {
+        bail!("a scenario may declare at most {MAX_RAMP_STAGES} ramp stages");
+    }
     let open = cli.rate.is_some();
     let mut built = Vec::with_capacity(stages.len());
     for (index, stage) in stages.iter().enumerate() {
@@ -326,7 +341,7 @@ fn build_ramp(stages: &[StageFile], cli: &Cli) -> Result<Ramp> {
         }
         built.push(Stage { duration, target });
     }
-    Ok(Ramp { stages: built })
+    Ok(Ramp::new(built))
 }
 
 fn resolve_uri(base: &Url, path: &str) -> Result<String> {

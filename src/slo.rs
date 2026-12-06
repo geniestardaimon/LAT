@@ -46,6 +46,7 @@ pub fn target(slo: &Slo) -> f64 {
 /// Cumulative totals this controller observes between adjustments.
 pub struct Meter {
     latency: Histogram<u64>,
+    corrected: Histogram<u64>,
     completed: u64,
     errors: u64,
 }
@@ -54,6 +55,7 @@ impl Meter {
     fn empty() -> Self {
         Self {
             latency: new_hist(),
+            corrected: new_hist(),
             completed: 0,
             errors: 0,
         }
@@ -68,6 +70,7 @@ impl Meter {
             meter.completed += state.stats.completed;
             meter.errors += state.stats.transport_errors + state.stats.http_errors;
             let _ = meter.latency.add(&state.stats.latency_us);
+            let _ = meter.corrected.add(&state.stats.corrected_us);
         }
         meter
     }
@@ -78,8 +81,13 @@ impl Meter {
         if latency.subtract(&previous.latency).is_err() {
             latency = self.latency.clone();
         }
+        let mut corrected = self.corrected.clone();
+        if corrected.subtract(&previous.corrected).is_err() {
+            corrected = self.corrected.clone();
+        }
         Self {
             latency,
+            corrected,
             completed: self.completed.saturating_sub(previous.completed),
             errors: self.errors.saturating_sub(previous.errors),
         }
@@ -92,7 +100,14 @@ pub fn value(check: &Check, meter: &Meter) -> Option<f64> {
     if total == 0 {
         return None;
     }
-    let quantile = |q: f64| Some(meter.latency.value_at_quantile(q) as f64 / 1000.0);
+    // The corrected histogram includes scheduler queueing, so it reflects the
+    // latency a client would see; fall back to raw latency when it is empty.
+    let source = if meter.corrected.is_empty() {
+        &meter.latency
+    } else {
+        &meter.corrected
+    };
+    let quantile = |q: f64| Some(source.value_at_quantile(q) as f64 / 1000.0);
     match check.metric {
         Metric::P50 => quantile(0.5),
         Metric::P90 => quantile(0.9),
@@ -120,10 +135,12 @@ pub async fn control(
     workers: Vec<SharedStats>,
     measure_start: Instant,
     end: Instant,
+    dropped: Arc<AtomicU64>,
 ) {
     let mut current = rate.load(Ordering::Relaxed) as f64 / 1000.0;
     let mut peak = current;
     let mut previous = Meter::empty();
+    let mut last_dropped = dropped.load(Ordering::Relaxed);
     let mut ticker = tokio::time::interval(ADJUST_PERIOD);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -134,11 +151,22 @@ pub async fn control(
         }
         if now < measure_start {
             previous = Meter::from_workers(&workers);
+            last_dropped = dropped.load(Ordering::Relaxed);
             continue;
         }
         let cumulative = Meter::from_workers(&workers);
         let window = cumulative.delta(&previous);
         previous = cumulative;
+        let now_dropped = dropped.load(Ordering::Relaxed);
+        let starving = now_dropped > last_dropped;
+        last_dropped = now_dropped;
+        if starving {
+            // Arrivals are being dropped, so the target cannot keep up: back off
+            // even when the measured metric looks healthy.
+            current = (current * 0.85).max(slo.min);
+            rate.store((current * 1000.0).round() as u64, Ordering::Relaxed);
+            continue;
+        }
         let Some(measured) = value(&slo.check, &window) else {
             continue;
         };

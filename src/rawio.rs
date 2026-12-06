@@ -181,7 +181,7 @@ async fn roundtrip(
                 }
             }
         }
-        if let Some(head) = &parsed {
+        if let Some(head) = parsed.as_mut() {
             if let Some((bytes, close)) = body_complete(buffer, head)? {
                 return Ok(Done {
                     status: head.status,
@@ -224,6 +224,12 @@ struct Head {
     end: usize,
     mode: BodyMode,
     close: bool,
+    /// Cursor for the incremental chunked-body parser.
+    chunk_pos: usize,
+    /// Bytes counted so far for a chunked body.
+    chunk_total: u64,
+    /// Set once the terminating zero-size chunk has been seen.
+    chunk_trailers: bool,
 }
 
 fn parse_head(buffer: &[u8]) -> Result<Option<Head>> {
@@ -281,10 +287,13 @@ fn parse_head(buffer: &[u8]) -> Result<Option<Head>> {
         end: head_end + 4,
         mode,
         close,
+        chunk_pos: head_end + 4,
+        chunk_total: 0,
+        chunk_trailers: false,
     }))
 }
 
-fn body_complete(buffer: &[u8], head: &Head) -> Result<Option<(u64, bool)>> {
+fn body_complete(buffer: &[u8], head: &mut Head) -> Result<Option<(u64, bool)>> {
     match head.mode {
         BodyMode::Length(length) => {
             let needed = head.end.saturating_add(length as usize);
@@ -295,14 +304,20 @@ fn body_complete(buffer: &[u8], head: &Head) -> Result<Option<(u64, bool)>> {
             }
         }
         BodyMode::UntilClose => Ok(None),
-        BodyMode::Chunked => Ok(chunked_bytes(buffer, head.end)?.map(|bytes| (bytes, head.close))),
+        BodyMode::Chunked => {
+            chunked_bytes(buffer, head).map(|done| done.map(|bytes| (bytes, head.close)))
+        }
     }
 }
 
-fn chunked_bytes(buffer: &[u8], start: usize) -> Result<Option<u64>> {
-    let mut position = start;
-    let mut total = 0u64;
+/// Walk the chunked body incrementally: every call resumes from the stored
+/// cursor, so a large body is never re-scanned from the start of the message.
+fn chunked_bytes(buffer: &[u8], head: &mut Head) -> Result<Option<u64>> {
+    if head.chunk_trailers {
+        return Ok(trailers_complete(buffer, head));
+    }
     loop {
+        let position = head.chunk_pos;
         let line_end = match find(&buffer[position..], b"\r\n") {
             Some(index) => position + index,
             None => return Ok(None),
@@ -311,23 +326,40 @@ fn chunked_bytes(buffer: &[u8], start: usize) -> Result<Option<u64>> {
             .context("a chunk size is not ASCII")?;
         let size_text = size_text.split(';').next().unwrap_or_default().trim();
         let size = u64::from_str_radix(size_text, 16).context("a chunk size is invalid")?;
-        position = line_end + 2;
+        if size > MAX_RESPONSE_BYTES as u64 {
+            bail!("a chunk exceeds the 8 MiB response limit");
+        }
+        let position = line_end
+            .checked_add(2)
+            .context("a chunk header overflows")?;
         if size == 0 {
-            if buffer.len() >= position + 2 && &buffer[position..position + 2] == b"\r\n" {
-                return Ok(Some(total));
-            }
-            if find(&buffer[position..], b"\r\n\r\n").is_some() {
-                return Ok(Some(total));
-            }
-            return Ok(None);
+            head.chunk_trailers = true;
+            head.chunk_pos = position;
+            return Ok(trailers_complete(buffer, head));
         }
-        let needed = position + size as usize + 2;
+        let needed = position
+            .checked_add(usize::try_from(size).context("a chunk size is too large")?)
+            .and_then(|value| value.checked_add(2))
+            .context("a chunk size overflows the response buffer")?;
         if buffer.len() < needed {
+            head.chunk_pos = position;
             return Ok(None);
         }
-        total += size;
-        position = needed;
+        head.chunk_total = head
+            .chunk_total
+            .checked_add(size)
+            .context("the response body size overflows")?;
+        head.chunk_pos = needed;
     }
+}
+
+fn trailers_complete(buffer: &[u8], head: &Head) -> Option<u64> {
+    let position = head.chunk_pos;
+    let end = position.saturating_add(2);
+    if buffer.len() >= end && &buffer[position..end] == b"\r\n" {
+        return Some(head.chunk_total);
+    }
+    find(&buffer[position..], b"\r\n\r\n").map(|_| head.chunk_total)
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -346,9 +378,9 @@ mod tests {
     #[test]
     fn parses_a_content_length_response() {
         let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
-        let head = parse_head(raw).unwrap().unwrap();
+        let mut head = parse_head(raw).unwrap().unwrap();
         assert_eq!(head.status, 200);
-        let (bytes, close) = body_complete(raw, &head).unwrap().unwrap();
+        let (bytes, close) = body_complete(raw, &mut head).unwrap().unwrap();
         assert_eq!(bytes, 5);
         assert!(!close);
     }
@@ -356,24 +388,38 @@ mod tests {
     #[test]
     fn waits_for_a_partial_body() {
         let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhello";
-        let head = parse_head(raw).unwrap().unwrap();
-        assert!(body_complete(raw, &head).unwrap().is_none());
+        let mut head = parse_head(raw).unwrap().unwrap();
+        assert!(body_complete(raw, &mut head).unwrap().is_none());
     }
 
     #[test]
     fn parses_a_chunked_response() {
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
-        let head = parse_head(raw).unwrap().unwrap();
-        let (bytes, close) = body_complete(raw, &head).unwrap().unwrap();
+        let mut head = parse_head(raw).unwrap().unwrap();
+        let (bytes, close) = body_complete(raw, &mut head).unwrap().unwrap();
         assert_eq!(bytes, 5);
         assert!(!close);
     }
 
     #[test]
+    fn chunked_parsing_resumes_from_the_cursor() {
+        let body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n4\r\nefgh\r\n0\r\n\r\n";
+        let mut head = parse_head(body).unwrap().unwrap();
+        let first = head.end + 9;
+        assert!(body_complete(&body[..first], &mut head).unwrap().is_none());
+        // Two bytes were counted for the first finished chunk and the cursor
+        // moved past it; a full re-parse would start over at head.end.
+        assert_eq!(head.chunk_total, 4);
+        assert!(head.chunk_pos > head.end);
+        assert!(body_complete(body, &mut head).unwrap().is_some());
+        assert_eq!(head.chunk_total, 8);
+    }
+
+    #[test]
     fn detects_a_closed_connection() {
         let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let head = parse_head(raw).unwrap().unwrap();
-        let (_, close) = body_complete(raw, &head).unwrap().unwrap();
+        let mut head = parse_head(raw).unwrap().unwrap();
+        let (_, close) = body_complete(raw, &mut head).unwrap().unwrap();
         assert!(close);
     }
 }

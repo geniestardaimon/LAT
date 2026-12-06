@@ -11,6 +11,7 @@ pub const MAX_RATE: u64 = 1_000;
 pub const MAX_CONCURRENCY: usize = 50;
 pub const MAX_WORKERS: usize = 256;
 pub const MAX_DURATION: Duration = Duration::from_secs(600);
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
 
 #[derive(Debug)]
 pub struct Target {
@@ -72,6 +73,9 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     }
     if cli.timeout == 0 {
         bail!("timeout must be at least 1 second");
+    }
+    if Duration::from_secs(cli.timeout) > MAX_TIMEOUT {
+        bail!("timeout must be at most {} seconds", MAX_TIMEOUT.as_secs());
     }
     if cli.poisson && cli.rate.is_none() {
         bail!("--poisson requires -r/--rate (closed-loop runs have no scheduled arrivals)");

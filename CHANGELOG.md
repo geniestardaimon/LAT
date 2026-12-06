@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.1.1 - 2026-12-06
+
+- Agent runs apply their own ceilings (concurrency, duration, timeout) even with
+  `--unlimited`, cap concurrent connections and jobs, and time out a silent agent.
+- SSE parsing keeps a bounded buffer and resumes the line scan instead of restarting it.
+- Raw mode parses chunked bodies incrementally with checked arithmetic.
+- WebSocket frames and messages are limited to 256 KiB and 1 MiB.
+- Cancelling a run aborts workers, the sampler and the metrics listener; interrupting a
+  sharded run kills the sibling shards.
+- Imports stop materialising after 10,000 entries; ramps are capped at 1,000 stages and
+  looked up in O(log n).
+- The adaptive controller measures corrected latency and backs off whenever arrivals are
+  dropped.
+- Archives are pruned to the newest 50 and `runs.log` rotates at 1 MiB.
+- `--timeout` is capped at one hour and deadline arithmetic uses checked additions.
+
 ## 2.1.0 - 2026-12-06
 
 - Documentation sweep: the roadmap lists every shipped release through 2.0.1, the security

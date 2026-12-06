@@ -830,7 +830,9 @@ async fn do_request(
     vars: &mut crate::capture::Vars,
 ) -> Outcome {
     let started = Instant::now();
-    let deadline = started + cfg.timeout;
+    let deadline = started
+        .checked_add(cfg.timeout)
+        .unwrap_or_else(|| started + crate::guard::MAX_TIMEOUT);
     let request = match make_request(cfg, step, row, vars) {
         Ok(request) => request,
         Err(_) => return Outcome::Failure,
@@ -1022,7 +1024,7 @@ fn collect_step_stats(workers: &[SharedStats], plan: &Plan) -> Vec<(String, Work
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if let Some(stats) = state.steps.get(&index) {
-                    merged.merge(stats.clone());
+                    merged.merge_ref(stats);
                 }
             }
             (step.name.clone(), merged)
@@ -1053,7 +1055,7 @@ fn collect(workers: &[SharedStats]) -> (WorkerStats, WindowStats) {
         let mut state = worker
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        stats.merge(state.stats.clone());
+        stats.merge_ref(&state.stats);
         window.merge(&state.window);
         state.window.reset();
     }
@@ -1183,6 +1185,38 @@ pub async fn run(
     Ok(run_data(cfg, deadline, progress, false).await?.summary)
 }
 
+/// Aborts spawned tasks when the group is dropped, so a cancelled run cannot
+/// leave workers, the sampler or a listener running behind the caller's back.
+struct TaskGroup<T>(Vec<tokio::task::JoinHandle<T>>);
+
+impl<T> TaskGroup<T> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn push(&mut self, handle: tokio::task::JoinHandle<T>) {
+        self.0.push(handle);
+    }
+
+    fn take(&mut self) -> Vec<tokio::task::JoinHandle<T>> {
+        std::mem::take(&mut self.0)
+    }
+
+    fn abort(&mut self) {
+        for handle in self.0.drain(..) {
+            handle.abort();
+        }
+    }
+}
+
+impl<T> Drop for TaskGroup<T> {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            handle.abort();
+        }
+    }
+}
+
 pub async fn run_data(
     cfg: Arc<Config>,
     deadline: Instant,
@@ -1227,11 +1261,13 @@ pub async fn run_data(
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .with_context(|| format!("cannot bind the metrics endpoint to {addr}"))?;
-            Some(tokio::spawn(crate::prometheus::serve(
+            let mut group = TaskGroup::new();
+            group.push(tokio::spawn(crate::prometheus::serve(
                 listener,
                 sink.clone(),
                 cfg.prometheus_token.clone(),
-            )))
+            )));
+            Some(group)
         }
         None => None,
     };
@@ -1242,7 +1278,9 @@ pub async fn run_data(
     // An external deadline shortens the window; a deadline that is already in
     // the past (a caller that passes `Instant::now()` as "no deadline") leaves
     // the configured duration intact.
-    let configured_end = measure_start + cfg.duration;
+    let configured_end = measure_start
+        .checked_add(cfg.duration)
+        .unwrap_or_else(|| measure_start + crate::guard::MAX_DURATION);
     let end = if deadline > measure_start {
         deadline.min(configured_end)
     } else {
@@ -1265,7 +1303,8 @@ pub async fn run_data(
         .collect();
 
     let (stop_tx, stop_rx) = oneshot::channel();
-    let sampler_task = tokio::spawn(sampler(
+    let mut sampler_group = TaskGroup::new();
+    sampler_group.push(tokio::spawn(sampler(
         workers.clone(),
         dropped.clone(),
         measure_start,
@@ -1273,23 +1312,22 @@ pub async fn run_data(
         sink.clone(),
         keep_blobs,
         stop_rx,
-    ));
+    )));
 
-    let handles: Vec<_> = match cfg.mode {
-        Mode::Closed { .. } => workers
-            .iter()
-            .enumerate()
-            .map(|(index, stats)| {
-                tokio::spawn(closed_worker(
+    let mut workers_group: TaskGroup<()> = TaskGroup::new();
+    match cfg.mode {
+        Mode::Closed { .. } => {
+            for (index, stats) in workers.iter().enumerate() {
+                workers_group.push(tokio::spawn(closed_worker(
                     client.clone(),
                     cfg.clone(),
                     end,
                     measure_start,
                     index,
                     stats.clone(),
-                ))
-            })
-            .collect(),
+                )));
+            }
+        }
         Mode::Open { rate, .. } => {
             let adaptive_rate = cfg
                 .slo
@@ -1302,22 +1340,20 @@ pub async fn run_data(
                     workers.clone(),
                     measure_start,
                     end,
+                    dropped.clone(),
                 ))),
                 _ => None,
             };
             let (tx, rx) = async_channel::bounded::<Instant>(20_000);
-            let handles = workers
-                .iter()
-                .map(|stats| {
-                    tokio::spawn(open_worker(
-                        client.clone(),
-                        cfg.clone(),
-                        rx.clone(),
-                        stats.clone(),
-                        measure_start,
-                    ))
-                })
-                .collect::<Vec<_>>();
+            for stats in workers.iter() {
+                workers_group.push(tokio::spawn(open_worker(
+                    client.clone(),
+                    cfg.clone(),
+                    rx.clone(),
+                    stats.clone(),
+                    measure_start,
+                )));
+            }
             drop(rx);
             feed_open_loop(
                 tx,
@@ -1332,15 +1368,17 @@ pub async fn run_data(
             if let Some(task) = controller {
                 let _ = task.await;
             }
-            handles
         }
     };
 
-    for handle in handles {
+    for handle in workers_group.take() {
         handle.await.context("a worker task panicked")?;
     }
     let _ = stop_tx.send(());
-    let timeline = sampler_task.await.unwrap_or_default();
+    let timeline = match sampler_group.take().into_iter().next() {
+        Some(handle) => handle.await.unwrap_or_default(),
+        None => Vec::new(),
+    };
 
     let elapsed = Instant::now().saturating_duration_since(measure_start);
     let (stats, _) = collect(&workers);
@@ -1358,7 +1396,7 @@ pub async fn run_data(
         let _ = tx.send(summary.clone());
     }
     sink.finish(&summary);
-    if let Some(task) = prometheus_task {
+    if let Some(mut task) = prometheus_task {
         task.abort();
     }
     Ok(RunData {
@@ -1376,7 +1414,9 @@ async fn run_raw(
 ) -> Result<RunData> {
     let endpoint = Arc::new(crate::rawio::build(&cfg)?);
     let started = Instant::now();
-    let configured_end = started + cfg.duration;
+    let configured_end = started
+        .checked_add(cfg.duration)
+        .unwrap_or_else(|| started + crate::guard::MAX_DURATION);
     let end = if deadline > started {
         deadline.min(configured_end)
     } else {
@@ -1412,7 +1452,9 @@ async fn run_ws(
     progress: Option<watch::Sender<Summary>>,
 ) -> Result<RunData> {
     let started = Instant::now();
-    let configured_end = started + cfg.duration;
+    let configured_end = started
+        .checked_add(cfg.duration)
+        .unwrap_or_else(|| started + crate::guard::MAX_DURATION);
     let end = if deadline > started {
         deadline.min(configured_end)
     } else {
@@ -1458,7 +1500,9 @@ async fn run_sse(
     progress: Option<watch::Sender<Summary>>,
 ) -> Result<RunData> {
     let started = Instant::now();
-    let configured_end = started + cfg.duration;
+    let configured_end = started
+        .checked_add(cfg.duration)
+        .unwrap_or_else(|| started + crate::guard::MAX_DURATION);
     let end = if deadline > started {
         deadline.min(configured_end)
     } else {

@@ -11,6 +11,9 @@ use crate::paths;
 const MAX_IMPORT_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum number of steps a single import may produce.
 const MAX_IMPORT_STEPS: usize = 1_000;
+/// Entries read from a document before deduplication, so a huge file cannot be
+/// materialised in memory first.
+const MAX_IMPORT_ENTRIES: usize = 10_000;
 
 /// Headers never copied out of an imported document unless explicitly kept.
 const SECRET_HEADERS: &[&str] = &[
@@ -186,6 +189,9 @@ pub fn from_har(bytes: &[u8], options: &Options) -> Result<String> {
             .filter(|status| (100..600).contains(status))
             .map(|status| status as u16);
         let path = path_of(url, origin);
+        if steps.len() >= MAX_IMPORT_ENTRIES {
+            bail!("the document contains more than {MAX_IMPORT_ENTRIES} requests");
+        }
         steps.push(Step {
             name: format!("{method} {}", truncate(&path, 60)),
             method,
@@ -234,6 +240,9 @@ pub fn from_openapi(bytes: &[u8], options: &Options) -> Result<String> {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{} {}", method.to_ascii_uppercase(), rendered));
+            if steps.len() >= MAX_IMPORT_ENTRIES {
+                bail!("the document imports more than {MAX_IMPORT_ENTRIES} operations");
+            }
             steps.push(Step {
                 name: truncate(&name, 80),
                 method: method.to_ascii_uppercase(),

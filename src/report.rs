@@ -686,8 +686,18 @@ fn runs_log_path() -> PathBuf {
     crate::paths::data_dir().join("runs.log")
 }
 
+/// Rotated once the log passes this size so it cannot grow without bound.
+const MAX_LOG_BYTES: u64 = 1024 * 1024;
+
 fn append_run(line: &str) -> Result<()> {
     let path = runs_log_path();
+    if std::fs::metadata(&path)
+        .map(|meta| meta.len() > MAX_LOG_BYTES)
+        .unwrap_or(false)
+    {
+        let rotated = path.with_extension("log.1");
+        std::fs::rename(&path, &rotated).ok();
+    }
     let mut file = crate::paths::open_private_append(&path)?;
     writeln!(file, "{}", sanitize(line))?;
     Ok(())

@@ -9,6 +9,8 @@ use crate::cli::Cli;
 use crate::metrics::Summary;
 
 const SENSITIVE_HEADERS: [&str; 4] = ["authorization", "cookie", "set-cookie", "x-api-key"];
+/// Newest archives kept on disk; older ones are pruned when a run is archived.
+const MAX_ARCHIVES: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -567,7 +569,31 @@ pub fn archive_run_to(
     let body = serde_json::to_string_pretty(&record)?;
     crate::paths::write_private(path, body.as_bytes())
         .with_context(|| format!("could not archive the run to {}", path.display()))?;
+    prune_archives(path.parent());
     Ok(path.to_path_buf())
+}
+
+/// Keeps the newest [`MAX_ARCHIVES`] archives and removes the rest.
+fn prune_archives(dir: Option<&Path>) {
+    let Some(dir) = dir else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|entry| {
+            let path = entry.path();
+            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    files.sort_by_key(|file| std::cmp::Reverse(file.0));
+    for (_, path) in files.into_iter().skip(MAX_ARCHIVES) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 pub fn load_runs() -> Vec<RunRecord> {
@@ -578,14 +604,24 @@ pub fn load_runs_from(dir: &Path) -> Vec<RunRecord> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut runs: Vec<(String, RunRecord)> = entries
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
         .filter_map(|entry| {
-            let raw =
-                crate::paths::read_limited(&entry.path(), crate::paths::MAX_STATE_BYTES).ok()?;
+            let path = entry.path();
+            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    files.sort_by_key(|file| std::cmp::Reverse(file.0));
+    files.truncate(MAX_ARCHIVES);
+    let mut runs: Vec<(String, RunRecord)> = files
+        .into_iter()
+        .filter_map(|(_, path)| {
+            let raw = crate::paths::read_limited(&path, crate::paths::MAX_STATE_BYTES).ok()?;
             let record = serde_json::from_str::<RunRecord>(&raw).ok()?;
-            Some((entry.file_name().to_string_lossy().into_owned(), record))
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            Some((name, record))
         })
         .collect();
     runs.sort_by(|left, right| {
@@ -595,7 +631,6 @@ pub fn load_runs_from(dir: &Path) -> Vec<RunRecord> {
             .cmp(&left.1.started_unix)
             .then_with(|| right.0.cmp(&left.0))
     });
-    runs.truncate(50);
     runs.into_iter().map(|(_, record)| record).collect()
 }
 

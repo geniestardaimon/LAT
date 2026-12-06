@@ -1,3 +1,6 @@
+/// Largest single line the parser keeps buffered before discarding it.
+const MAX_LINE_BYTES: usize = 1024 * 1024;
+
 /// Incremental parser for a Server-Sent Events stream.
 ///
 /// The parser only cares about `data:` lines: every such line counts as one
@@ -5,6 +8,9 @@
 #[derive(Default)]
 pub struct Events {
     pending: Vec<u8>,
+    /// Bytes of `pending` that have already been searched for a newline, so a
+    /// long line is not re-scanned from the start on every chunk.
+    scanned: usize,
 }
 
 impl Events {
@@ -18,21 +24,35 @@ impl Events {
         self.pending.extend_from_slice(chunk);
         let mut events = Vec::new();
         let mut consumed = 0usize;
-        while let Some(offset) = self.pending[consumed..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-        {
-            let end = consumed + offset;
-            let line = &self.pending[consumed..end];
-            let line = strip_carriage_return(line);
+        while self.scanned < self.pending.len() {
+            let offset = match self.pending[self.scanned..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+            {
+                Some(offset) => offset,
+                None => {
+                    self.scanned = self.pending.len();
+                    break;
+                }
+            };
+            let end = self.scanned + offset;
+            let line = strip_carriage_return(&self.pending[consumed..end]);
             if let Some(payload) = line.strip_prefix(b"data:") {
                 let payload = payload.strip_prefix(b" ").unwrap_or(payload);
                 events.push(payload.len());
             }
             consumed = end + 1;
+            self.scanned = consumed;
         }
         if consumed > 0 {
             self.pending.drain(..consumed);
+            self.scanned -= consumed;
+        }
+        if self.pending.len() > MAX_LINE_BYTES {
+            // A single line without a terminator cannot be an event; drop it so
+            // the buffer stays bounded.
+            self.pending.clear();
+            self.scanned = 0;
         }
         events
     }
@@ -56,5 +76,14 @@ mod tests {
         assert_eq!(events.push(b"ta: hello\r\n\n"), vec![5]);
         assert_eq!(events.push(b"data:world\n"), vec![5]);
         assert_eq!(events.push(b": comment\n\n"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn discards_an_oversized_line() {
+        let mut events = Events::new();
+        let huge = vec![b'x'; MAX_LINE_BYTES + 1];
+        assert!(events.push(&huge).is_empty());
+        assert!(events.pending.is_empty());
+        assert_eq!(events.push(b"data: ok\n"), vec![2]);
     }
 }

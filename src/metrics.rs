@@ -127,6 +127,11 @@ impl WorkerStats {
     }
 
     pub fn merge(&mut self, other: WorkerStats) {
+        self.merge_ref(&other);
+    }
+
+    /// Merges without copying the other side's histograms or status map.
+    pub fn merge_ref(&mut self, other: &WorkerStats) {
         self.attempted += other.attempted;
         self.completed += other.completed;
         self.transport_errors += other.transport_errors;
@@ -139,8 +144,8 @@ impl WorkerStats {
         let _ = self.ttfb_us.add(&other.ttfb_us);
         let _ = self.corrected_us.add(&other.corrected_us);
         let _ = self.queue_us.add(&other.queue_us);
-        for (code, count) in other.status {
-            *self.status.entry(code).or_insert(0) += count;
+        for (code, count) in &other.status {
+            *self.status.entry(*code).or_insert(0) += *count;
         }
     }
 }

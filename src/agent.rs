@@ -13,6 +13,7 @@ use hdrhistogram::Histogram;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 
 use clap::Parser;
 
@@ -25,6 +26,10 @@ use crate::metrics::{Summary, WorkerStats};
 const MAX_LINE_BYTES: u64 = 1024 * 1024;
 /// How long the master waits for an agent to accept and answer a job.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Connections the agent serves at the same time.
+const MAX_CONNECTIONS: usize = 16;
+/// Jobs the agent runs at the same time.
+const MAX_JOBS: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
@@ -207,19 +212,32 @@ pub async fn serve(listener: TcpListener, token: Option<String>) -> Result<()> {
     if !addr.ip().is_loopback() && token.is_none() {
         bail!("binding a non-loopback agent requires a token");
     }
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let jobs = Arc::new(Semaphore::new(MAX_JOBS));
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(pair) => pair,
             Err(_) => continue,
         };
+        let permit = match connections.clone().acquire_owned().await {
+            Ok(permit) => permit,
+            Err(_) => continue,
+        };
         let token = token.clone();
+        let jobs = jobs.clone();
         tokio::spawn(async move {
-            let _ = handle(stream, peer, token).await;
+            let _ = handle(stream, peer, token, jobs).await;
+            drop(permit);
         });
     }
 }
 
-async fn handle(stream: TcpStream, peer: SocketAddr, token: Option<String>) -> Result<()> {
+async fn handle(
+    stream: TcpStream,
+    peer: SocketAddr,
+    token: Option<String>,
+    jobs: Arc<Semaphore>,
+) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let reader = BufReader::new(read);
     let mut line = String::new();
@@ -232,10 +250,18 @@ async fn handle(stream: TcpStream, peer: SocketAddr, token: Option<String>) -> R
         return Ok(());
     }
     let report = match serde_json::from_str::<Job>(line.trim()) {
-        Ok(job) => match run_job(job, token).await {
-            Ok(report) => report,
-            Err(error) => Report::failed(&format!("{error:#}")),
-        },
+        Ok(job) => {
+            let permit = match jobs.acquire_owned().await {
+                Ok(permit) => permit,
+                Err(_) => return Ok(()),
+            };
+            let report = match run_job(job, token).await {
+                Ok(report) => report,
+                Err(error) => Report::failed(&format!("{error:#}")),
+            };
+            drop(permit);
+            report
+        }
         Err(error) => Report::failed(&format!("invalid job from {peer}: {error}")),
     };
     let mut body = serde_json::to_vec(&report).context("cannot encode the agent report")?;
@@ -279,6 +305,24 @@ async fn run_job(job: Job, token: Option<String>) -> Result<Report> {
     }
     if job.duration_secs == 0 {
         bail!("duration must be at least 1 second");
+    }
+    if job.concurrency > guard::MAX_CONCURRENCY as u64 {
+        bail!(
+            "concurrency exceeds the agent ceiling of {}",
+            guard::MAX_CONCURRENCY
+        );
+    }
+    if job.duration_secs > guard::MAX_DURATION.as_secs() {
+        bail!(
+            "duration exceeds the agent ceiling of {}s",
+            guard::MAX_DURATION.as_secs()
+        );
+    }
+    if job.timeout_secs == 0 || job.timeout_secs > guard::MAX_TIMEOUT.as_secs() {
+        bail!(
+            "timeout must be between 1 and {} seconds",
+            guard::MAX_TIMEOUT.as_secs()
+        );
     }
     let mut args = vec![
         "lat".to_owned(),
@@ -327,7 +371,11 @@ pub async fn run(
     let splits = split_concurrency(concurrency, agents.len());
     let started = Instant::now();
     let mut tasks = Vec::with_capacity(agents.len());
-    for (addr, share) in agents.into_iter().zip(splits) {
+    for (addr, share) in agents
+        .into_iter()
+        .zip(splits)
+        .filter(|(_, share)| *share > 0)
+    {
         let job = Job {
             token: token.clone(),
             target: target.clone(),
@@ -336,6 +384,7 @@ pub async fn run(
             timeout_secs: cfg.timeout.as_secs().max(1),
             unlimited: true,
         };
+        let wait = Duration::from_secs(job.duration_secs).saturating_add(HANDSHAKE_TIMEOUT);
         tasks.push(tokio::spawn(async move {
             let mut stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(addr))
                 .await
@@ -350,10 +399,9 @@ pub async fn run(
             let (read, _write) = stream.into_split();
             let reader = BufReader::new(read);
             let mut line = String::new();
-            reader
-                .take(MAX_LINE_BYTES)
-                .read_line(&mut line)
+            tokio::time::timeout(wait, reader.take(MAX_LINE_BYTES).read_line(&mut line))
                 .await
+                .context("the agent report timed out")?
                 .with_context(|| format!("cannot read the report from {addr}"))?;
             let report: Report = serde_json::from_str(line.trim())
                 .with_context(|| format!("invalid report from {addr}"))?;
