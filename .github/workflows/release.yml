@@ -56,9 +56,9 @@ jobs:
         if: matrix.archive == 'tar.gz'
         shell: bash
         env:
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [ -n "$TAG" ]; then version="${TAG#v}"; elif [ "${GITHUB_REF}" = refs/tags/* ]; then version="${GITHUB_REF_NAME#v}"; else version="dev-${GITHUB_SHA:0:7}"; fi
+          if [ -n "$TAG" ]; then version="${TAG#v}"; else version="dev-${GITHUB_SHA:0:7}"; fi
           name="lat-${version}-${{ matrix.target }}"
           mkdir -p "staging/${name}" dist
           cp "target/${{ matrix.target }}/release/lat" "staging/${name}/"
@@ -70,7 +70,7 @@ jobs:
         if: matrix.archive == 'zip'
         shell: pwsh
         env:
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           if ($env:TAG) { $version = $env:TAG.TrimStart('v') } elseif ($env:GITHUB_REF -like 'refs/tags/*') { $version = $env:GITHUB_REF_NAME.TrimStart('v') } else { $version = 'dev-' + $env:GITHUB_SHA.Substring(0, 7) }
           $name = "lat-$version-${{ matrix.target }}"
