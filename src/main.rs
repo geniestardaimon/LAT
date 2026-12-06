@@ -37,7 +37,10 @@ async fn run() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let matches = <Cli as clap::CommandFactory>::command().get_matches();
+    let matches = match <Cli as clap::CommandFactory>::command().try_get_matches() {
+        Ok(matches) => matches,
+        Err(err) => return Err(err.into()),
+    };
     let mut cli = Cli::from_arg_matches(&matches)?;
     if let Some(path) = cli.config.clone() {
         let config = form::load_config(&path)?;
