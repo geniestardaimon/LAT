@@ -455,52 +455,63 @@ impl App {
 
         match handle.await {
             Ok(Ok(summary)) => {
-                let _ = report::log_run_end(&target, &summary);
-                let mode = cfg.mode_label();
-                let mut notes = Vec::new();
-                let (archived, _) = data.storage_safe();
-                match form::archive_run(target.url.as_str(), &mode, &archived, &summary) {
-                    Ok(path) => notes.push(format!(
-                        "archived {}",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    )),
-                    Err(err) => notes.push(format!("archive failed: {err:#}")),
-                }
-                if let Some(path) = path_option(&data.json_path) {
-                    if path == "-" {
-                        notes.push("json '-' is skipped inside the panel".to_owned());
-                    } else {
-                        match report::write_json(&path, &target, &cfg, &summary) {
-                            Ok(()) => notes.push(format!("json -> {path}")),
-                            Err(err) => notes.push(format!("json failed: {err:#}")),
+                let notes = {
+                    let target = target.clone();
+                    let cfg = cfg.clone();
+                    let summary = summary.clone();
+                    let data = data.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let mut notes = Vec::new();
+                        let _ = report::log_run_end(&target, &summary);
+                        let mode = cfg.mode_label();
+                        let (archived, _) = data.storage_safe();
+                        match form::archive_run(target.url.as_str(), &mode, &archived, &summary) {
+                            Ok(path) => notes.push(format!(
+                                "archived {}",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            )),
+                            Err(err) => notes.push(format!("archive failed: {err:#}")),
                         }
-                    }
-                }
-                if let Some(path) = path_option(&data.csv_path) {
-                    match report::write_csv(&path, &summary) {
-                        Ok(()) => notes.push(format!("csv -> {path}")),
-                        Err(err) => notes.push(format!("csv failed: {err:#}")),
-                    }
-                }
-                if let Some(path) = path_option(&data.html_path) {
-                    if path == "-" {
-                        notes.push("html '-' is skipped inside the panel".to_owned());
-                    } else {
-                        match report::write_html(&path, &target, &cfg, &summary) {
-                            Ok(()) => notes.push(format!("html -> {path}")),
-                            Err(err) => notes.push(format!("html failed: {err:#}")),
+                        if let Some(path) = path_option(&data.json_path) {
+                            if path == "-" {
+                                notes.push("json '-' is skipped inside the panel".to_owned());
+                            } else {
+                                match report::write_json(&path, &target, &cfg, &summary) {
+                                    Ok(()) => notes.push(format!("json -> {path}")),
+                                    Err(err) => notes.push(format!("json failed: {err:#}")),
+                                }
+                            }
                         }
-                    }
-                }
-                if let Some(path) = path_option(&data.baseline) {
-                    match report::compare_baseline(&path, &summary) {
-                        Ok(lines) => notes.extend(lines),
-                        Err(err) => notes.push(format!("baseline failed: {err:#}")),
-                    }
-                }
-                if summary.dropped > 0 {
-                    notes.push(format!("{} scheduled requests dropped", summary.dropped));
-                }
+                        if let Some(path) = path_option(&data.csv_path) {
+                            match report::write_csv(&path, &summary) {
+                                Ok(()) => notes.push(format!("csv -> {path}")),
+                                Err(err) => notes.push(format!("csv failed: {err:#}")),
+                            }
+                        }
+                        if let Some(path) = path_option(&data.html_path) {
+                            if path == "-" {
+                                notes.push("html '-' is skipped inside the panel".to_owned());
+                            } else {
+                                match report::write_html(&path, &target, &cfg, &summary) {
+                                    Ok(()) => notes.push(format!("html -> {path}")),
+                                    Err(err) => notes.push(format!("html failed: {err:#}")),
+                                }
+                            }
+                        }
+                        if let Some(path) = path_option(&data.baseline) {
+                            match report::compare_baseline(&path, &summary) {
+                                Ok(lines) => notes.extend(lines),
+                                Err(err) => notes.push(format!("baseline failed: {err:#}")),
+                            }
+                        }
+                        if summary.dropped > 0 {
+                            notes.push(format!("{} scheduled requests dropped", summary.dropped));
+                        }
+                        notes
+                    })
+                    .await
+                    .unwrap_or_else(|err| vec![format!("finalize failed: {err}")])
+                };
                 let _ = started_unix;
 
                 self.outcome = Some(Outcome {

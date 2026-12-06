@@ -85,6 +85,8 @@ pub struct Plan {
     pub data: Vec<BTreeMap<String, String>>,
     pub ramp: Option<Ramp>,
     pub warmup: Duration,
+    /// Parsed once at load time so the hot path never re-parses the target.
+    pub base: url::Url,
     total_weight: u64,
 }
 
@@ -227,6 +229,7 @@ impl Plan {
             data,
             ramp,
             warmup,
+            base: target.url.clone(),
             total_weight,
         })
     }

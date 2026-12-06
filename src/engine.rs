@@ -768,22 +768,22 @@ fn make_request(
     let (method, uri, body) = match step {
         Some(step) => {
             let uri = scenario::render_path_with(&step.uri, row, vars);
-            let base = url::Url::parse(&cfg.uri.to_string()).context("invalid target URI")?;
-            scenario::validate_rendered(&uri, &base)?;
+            if let Some(plan) = &cfg.plan {
+                scenario::validate_rendered(&uri, &plan.base)?;
+            }
             (
                 step.method.clone(),
                 uri,
-                scenario::render_with(&step.body, row, vars),
+                Bytes::from(scenario::render_with(&step.body, row, vars)),
             )
         }
-        None => (
-            cfg.method.clone(),
-            cfg.uri.to_string(),
-            String::from_utf8_lossy(&cfg.body).into_owned(),
-        ),
+        None => (cfg.method.clone(), String::new(), cfg.body.clone()),
     };
-    let cookie_uri = cookie_context(&cfg.uri, &uri);
-    let mut builder = Request::builder().method(method).uri(uri);
+    let mut builder = if step.is_some() {
+        Request::builder().method(method).uri(uri.as_str())
+    } else {
+        Request::builder().method(method).uri(cfg.uri.clone())
+    };
     for (name, value) in &cfg.headers {
         builder = builder.header(name.as_str(), value.as_str());
     }
@@ -796,12 +796,18 @@ fn make_request(
         builder = builder.header(AUTHORIZATION, auth);
     }
     if let Some(jar) = &cfg.cookies {
+        let rendered = if step.is_some() {
+            uri.as_str().to_owned()
+        } else {
+            cfg.uri.to_string()
+        };
+        let cookie_uri = cookie_context(&cfg.uri, &rendered);
         if let Some(cookie) = jar.request_header(&cookie_uri) {
             builder = builder.header(COOKIE, cookie);
         }
     }
     builder
-        .body(Full::new(Bytes::from(body)))
+        .body(Full::new(body))
         .context("rendered request is not valid")
 }
 
@@ -882,8 +888,9 @@ async fn do_request(
                 let empty = hyper::HeaderMap::new();
                 let headers = header_snapshot.as_ref().unwrap_or(&empty);
                 let body = captured.as_deref().unwrap_or(&[]);
+                let mut parsed: Option<serde_json::Value> = None;
                 for capture in captures {
-                    match capture.extract(headers, body) {
+                    match capture.extract_with(headers, body, &mut parsed) {
                         Ok(value) => {
                             vars.insert(capture.name.clone(), value);
                         }
@@ -1062,6 +1069,12 @@ fn collect(workers: &[SharedStats]) -> (WorkerStats, WindowStats) {
     (stats, window)
 }
 
+/// Writes an NDJSON sample on a blocking thread so a slow disk never stalls the
+/// async sampler.
+async fn publish_sample(sink: Arc<LiveSink>, summary: Summary, sample: Sample) {
+    let _ = tokio::task::spawn_blocking(move || sink.publish(&summary, &sample)).await;
+}
+
 async fn sampler(
     workers: Vec<SharedStats>,
     dropped: Arc<AtomicU64>,
@@ -1121,7 +1134,7 @@ async fn sampler(
                     latency: blob_latency,
                     corrected: blob_corrected,
                 };
-                sink.publish(&summary, &blob.sample);
+                publish_sample(sink.clone(), summary.clone(), blob.sample.clone()).await;
                 samples.push(blob);
                 if let Some(tx) = &progress {
                     let _ = tx.send(summary);
@@ -1159,7 +1172,7 @@ async fn sampler(
                         latency: blob_latency,
                         corrected: blob_corrected,
                     };
-                    sink.publish(&summary, &blob.sample);
+                    publish_sample(sink.clone(), summary.clone(), blob.sample.clone()).await;
                     samples.push(blob);
                 }
                 break;

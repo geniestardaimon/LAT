@@ -13,7 +13,7 @@ pub const MAX_WORKERS: usize = 256;
 pub const MAX_DURATION: Duration = Duration::from_secs(600);
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Target {
     pub url: Url,
     pub host: String,

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.2 - 2026-12-06
+
+- Precompute the scenario base URL and send the static body as bytes, so a run
+  no longer parses the target URI or re-encodes the body per request.
+- Build the cookie context only when a cookie jar is configured.
+- Parse a response body once per response when several captures read JSON.
+- Publish live samples on a blocking worker instead of the async sampler.
+- Move TUI completion work (archiving, reports, baseline comparison) off the
+  event loop.
+
 ## 2.1.1 - 2026-12-06
 
 - Agent runs apply their own ceilings (concurrency, duration, timeout) even with

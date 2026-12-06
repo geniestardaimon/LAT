@@ -47,11 +47,27 @@ impl Capture {
     }
 
     pub fn extract(&self, headers: &hyper::HeaderMap, body: &[u8]) -> Result<String> {
+        let mut parsed: Option<serde_json::Value> = None;
+        self.extract_with(headers, body, &mut parsed)
+    }
+
+    /// Extracts from a response, reusing an already parsed JSON body so a set of
+    /// captures reads the document once.
+    pub fn extract_with(
+        &self,
+        headers: &hyper::HeaderMap,
+        body: &[u8],
+        parsed: &mut Option<serde_json::Value>,
+    ) -> Result<String> {
         match &self.source {
             Source::Json(path) => {
-                let value: serde_json::Value = serde_json::from_slice(body)
-                    .with_context(|| format!("capture {} needs a JSON response body", self.name))?;
-                let found = crate::check::lookup(&value, path)
+                if parsed.is_none() {
+                    *parsed = Some(serde_json::from_slice(body).with_context(|| {
+                        format!("capture {} needs a JSON response body", self.name)
+                    })?);
+                }
+                let value = parsed.as_ref().expect("the body was parsed");
+                let found = crate::check::lookup(value, path)
                     .with_context(|| format!("capture {} found nothing at {path}", self.name))?;
                 Ok(match found {
                     serde_json::Value::String(text) => text.clone(),

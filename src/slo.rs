@@ -48,6 +48,7 @@ pub struct Meter {
     latency: Histogram<u64>,
     corrected: Histogram<u64>,
     completed: u64,
+    transport: u64,
     errors: u64,
 }
 
@@ -57,6 +58,7 @@ impl Meter {
             latency: new_hist(),
             corrected: new_hist(),
             completed: 0,
+            transport: 0,
             errors: 0,
         }
     }
@@ -68,6 +70,7 @@ impl Meter {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             meter.completed += state.stats.completed;
+            meter.transport += state.stats.transport_errors;
             meter.errors += state.stats.transport_errors + state.stats.http_errors;
             let _ = meter.latency.add(&state.stats.latency_us);
             let _ = meter.corrected.add(&state.stats.corrected_us);
@@ -89,6 +92,7 @@ impl Meter {
             latency,
             corrected,
             completed: self.completed.saturating_sub(previous.completed),
+            transport: self.transport.saturating_sub(previous.transport),
             errors: self.errors.saturating_sub(previous.errors),
         }
     }
@@ -96,7 +100,8 @@ impl Meter {
 
 /// Measures the SLO metric over the observed interval; `None` when empty.
 pub fn value(check: &Check, meter: &Meter) -> Option<f64> {
-    let total = meter.completed + meter.errors;
+    // Attempted = completed + transport failures, matching the summary counters.
+    let total = meter.completed + meter.transport;
     if total == 0 {
         return None;
     }
@@ -191,6 +196,7 @@ mod tests {
     fn meter(completed: u64, errors: u64, latency: Duration) -> Meter {
         let mut meter = Meter::empty();
         meter.completed = completed;
+        meter.transport = errors;
         meter.errors = errors;
         for _ in 0..completed {
             meter.latency.record(latency.as_micros() as u64).unwrap();
