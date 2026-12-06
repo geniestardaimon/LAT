@@ -1,5 +1,30 @@
 # Changelog
 
+## 3.0.0 - 2026-12-06
+
+Breaking: `--raw` and `--fast` are gone; use `--transport hyper|raw|fast`, default `hyper`.
+`--transport raw|fast` keeps its closed-loop, plain-http, no-scenario constraints and now
+also rejects `--cookie-jar`, `--prometheus` and `--ndjson`. Codename moves to `sentinel`.
+
+Security and correctness from the unified evaluation report:
+
+- The agent refuses to start without a token, gates public targets behind `--allow-public`,
+  applies its own ceilings and logs the accepted target; shard children authorize through
+  the stdin handshake instead of an environment variable.
+- DNS pinning now fails closed: unresolvable hosts, empty answers, mixed local/public
+  answers and any unsafe address are rejected, `--ws` pins its connection and carries
+  headers, auth and TLS, and `--ws`/`--sse` reject `--proxy` and `--cookie-jar`.
+- Histogram payload lengths are validated before deserialization, so a crafted agent or
+  shard message can no longer trigger a multi-gigabyte allocation.
+- Persisted artifacts redact query strings and fragments, write through the 0600 helper,
+  sanitize step names and cover twelve common secret headers; `install.sh` refuses archives
+  containing links and CI actions are pinned to full SHAs.
+- Shard merges keep http, server and check counters; per-step http-error-rate thresholds
+  measure the real value; sharded runs honour `--junit`; a failing agent no longer discards
+  the results of the agents that answered.
+- Agent jobs carry method, headers, body, auth, TLS and HTTP/2, so distributed runs match a
+  local run; shard children inherit transport, rate, poisson, ws and sse flags.
+
 ## 2.5.1 - 2026-12-06
 
 - HTTP/2 closed-loop runs give every worker its own connection pool. Sharing one
