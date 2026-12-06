@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.5.0 - 2026-12-06
+
+- Every ceiling lives in `src/limits.rs`; the guard re-exports them so one edit
+  moves the CLI, the docs and the transports together.
+- Flag conflicts are a single table in `guard::EXCLUSIVE` with a reachability
+  test, replacing two dozen ad-hoc checks.
+- `--help` and `--version` print to stdout and exit 0 again; real usage errors
+  keep exit 64. Exit codes 0/1/2/64 are pinned by `tests/cli_exit.rs`.
+- `run_raw`, `run_fast`, `run_ws` and `run_sse` share `finish_transport`, and
+  `--fast` now rejects `--rate` instead of silently starting zero workers.
+- Repository hygiene: `.gitattributes`, `.editorconfig`, `rustfmt.toml`,
+  `clippy.toml`, `CODEOWNERS`, `CITATION.cff`, `SUPPORT.md`, an audit and a
+  documentation job in CI.
+- Documentation system: `docs/README.md` index, `architecture.md`,
+  `operations.md`, three ADRs, a generated `cli-reference.md` with a CI drift
+  check, and `docs/scenario.schema.json` validated by `tests/docs.rs`.
+- Benchmarks are stored under `bench/results/` with a written acceptance
+  protocol, and fuzz targets for the HAR importer and capture specs live under
+  `fuzz/`.
+- Release archives stay symbol-stripped; a separate `-debug.tar.gz` with line
+  tables is published next to them.
+
 ## 2.4.0 - 2026-12-06
 
 - Build the release profile with fat LTO and stripped symbols on top of the

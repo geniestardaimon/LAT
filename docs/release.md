@@ -36,3 +36,14 @@ Two opt-in exercises are worth running before a performance release:
 Both are measurements, not guarantees: keep a change only when the interleaved
 A/B median improves and p99 does not regress.
 
+## Debug symbols
+
+The published archives are stripped. A separate
+`lat-<version>-x86_64-unknown-linux-gnu-debug.tar.gz` is built from the `dist`
+profile (same optimisations, symbols and line tables kept) and attached to every
+release. Use it to symbolize a crash report or a `perf`/`samply` profile:
+
+```
+tar -xzf lat-<version>-x86_64-unknown-linux-gnu-debug.tar.gz
+samply record ./lat https://example.com -c 64 -d 30s
+```

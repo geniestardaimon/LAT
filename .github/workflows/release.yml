@@ -111,9 +111,33 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: test "$(cat VERSION)" = "${TAG#v}"
 
+  debug:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f39
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@3900882
+      - uses: Swatinem/rust-cache@e9d7b9f
+      - name: Build with symbols
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cargo build --locked --profile dist --bin lat
+          version="${TAG#v}"
+          mkdir -p dist
+          tar -czf "dist/lat-${version}-x86_64-unknown-linux-gnu-debug.tar.gz" -C target/dist lat
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: debug-symbols
+          path: dist/*-debug.tar.gz
+          if-no-files-found: error
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
-    needs: [build, verify]
+    needs: [build, verify, debug]
     runs-on: ubuntu-latest
     permissions:
       contents: write
