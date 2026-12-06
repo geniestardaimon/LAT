@@ -643,6 +643,10 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
     if let Some(path) = cli.html.as_deref() {
         report::write_html(path, &target, &cfg, &summary)?;
     }
+    if let Some(path) = cli.junit.as_deref() {
+        let breaches = threshold::evaluate(&checks, &summary);
+        report::write_junit(path, &summary, &breaches, &[])?;
+    }
     let _ = report::log_run_end(&target, &summary);
     Ok(report_breaches(&checks, &summary))
 }

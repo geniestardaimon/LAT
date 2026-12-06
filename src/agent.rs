@@ -535,9 +535,28 @@ pub async fn run(
     }
 
     let mut stats = WorkerStats::new();
+    let mut failed = 0usize;
+    let mut answered = 0usize;
     for task in tasks {
-        let agent = task.await.context("an agent task panicked")??;
-        stats.merge(agent);
+        match task.await.context("an agent task panicked")? {
+            Ok(agent) => {
+                stats.merge(agent);
+                answered += 1;
+            }
+            Err(err) => {
+                failed += 1;
+                eprintln!("lat: agent failed: {err:#}");
+            }
+        }
+    }
+    if answered == 0 {
+        bail!("every agent failed; no results to report");
+    }
+    if failed > 0 {
+        eprintln!(
+            "lat: {failed} of {} agents failed; the summary covers the rest",
+            failed + answered
+        );
     }
     let elapsed = started.elapsed();
     let summary = crate::metrics::summarize(stats, elapsed, 0);
