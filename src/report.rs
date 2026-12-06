@@ -189,8 +189,11 @@ pub fn unix_now() -> u64 {
 }
 
 pub fn manifest(target: &Target, cfg: &Config) -> Manifest {
+    // Query strings and fragments can carry secrets; artifacts keep only the
+    // scheme, host and path.
+    let public_target = redact_url(target.url.as_str());
     let fingerprint = Fingerprint {
-        target: target.url.as_str(),
+        target: &public_target,
         mode: cfg.mode_label(),
         method: cfg.method.to_string(),
         duration_ms: cfg.duration.as_millis().min(u64::MAX as u128) as u64,
@@ -201,7 +204,7 @@ pub fn manifest(target: &Target, cfg: &Config) -> Manifest {
         scenario: cfg
             .plan
             .as_ref()
-            .map(|plan| (plan.name.clone(), plan.steps.len())),
+            .map(|plan| (sanitize(&plan.name), plan.steps.len())),
         proxy: cfg.proxy.is_some(),
         auth: cfg.auth.is_some(),
         cookie_jar: cfg.cookies.is_some(),
@@ -240,7 +243,7 @@ pub fn write_json(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
                 create_dir_all(parent)?;
             }
         }
-        std::fs::write(path, json)
+        crate::paths::write_private(std::path::Path::new(path), json.as_bytes())
             .with_context(|| format!("could not write the JSON report to {path}"))?;
     }
     Ok(())
@@ -269,7 +272,7 @@ pub fn write_junit(
         if reasons.is_empty() {
             cases.push_str(&format!(
                 "    <testcase classname=\"step\" name=\"{}\" time=\"{:.3}\"/>\n",
-                esc(&step.name),
+                esc(&sanitize(&step.name)),
                 summary.elapsed_s
             ));
         } else {
@@ -278,7 +281,7 @@ pub fn write_junit(
             let body = reasons.join("\n");
             cases.push_str(&format!(
                 "    <testcase classname=\"step\" name=\"{}\" time=\"{:.3}\">\n      <failure message=\"{message}\">{}</failure>\n    </testcase>\n",
-                esc(&step.name),
+                esc(&sanitize(&step.name)),
                 summary.elapsed_s,
                 esc(&body)
             ));
@@ -458,7 +461,8 @@ pub fn write_csv(path: &str, summary: &Summary) -> Result<()> {
             create_dir_all(parent)?;
         }
     }
-    std::fs::write(path, csv).with_context(|| format!("could not write the CSV timeline to {path}"))
+    crate::paths::write_private(std::path::Path::new(path), csv.as_bytes())
+        .with_context(|| format!("could not write the CSV timeline to {path}"))
 }
 
 fn esc(raw: &str) -> String {
@@ -504,7 +508,7 @@ pub fn write_html(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
     html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     html.push_str(&format!(
         "<title>LAT report - {}</title>\n<style>{HTML_STYLE}</style>\n</head>\n<body>\n",
-        esc(target.url.as_str())
+        esc(&redact_url(target.url.as_str()))
     ));
     html.push_str(&format!(
         "<h1>LAT {} - authorized load analysis</h1>\n",
@@ -512,7 +516,7 @@ pub fn write_html(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
     ));
     html.push_str(&format!(
         "<p class=\"muted\">{} &middot; {} &middot; {} &middot; manifest {}</p>\n",
-        esc(target.url.as_str()),
+        esc(&redact_url(target.url.as_str())),
         esc(&cfg.mode_label()),
         esc(cfg.protocol_label()),
         &manifest.config_sha256[..12]
@@ -570,7 +574,7 @@ pub fn write_html(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
                 step.rps,
                 step.latency_ms.p50,
                 step.latency_ms.p99,
-                esc(&step.name)
+                esc(&sanitize(&step.name))
             ));
         }
         html.push_str("</tbody>\n</table>\n");
@@ -603,7 +607,7 @@ pub fn write_html(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
             create_dir_all(parent)?;
         }
     }
-    std::fs::write(path, html)
+    crate::paths::write_private(std::path::Path::new(path), html.as_bytes())
         .with_context(|| format!("could not write the HTML report to {path}"))?;
     Ok(())
 }

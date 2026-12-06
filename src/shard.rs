@@ -71,10 +71,28 @@ pub fn encode(hist: &Histogram<u64>) -> Vec<u8> {
     out
 }
 
+/// The serialized payload length lives in the second big-endian word. A crafted
+/// value would make the deserializer allocate that many bytes, so reject any
+/// declaration larger than the message itself before decoding.
+pub fn validate_payload_len(bytes: &[u8]) -> Result<()> {
+    if bytes.len() < 8 {
+        bail!("histogram payload is truncated");
+    }
+    let declared = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if declared > bytes.len() {
+        bail!(
+            "histogram payload length {declared} exceeds the {} byte message",
+            bytes.len()
+        );
+    }
+    Ok(())
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Histogram<u64>> {
     if bytes.len() > 1_048_576 {
         bail!("shard histogram is too large");
     }
+    validate_payload_len(bytes)?;
     let mut cursor = bytes;
     Deserializer::new()
         .deserialize(&mut cursor)

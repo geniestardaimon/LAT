@@ -8,7 +8,20 @@ use serde::{Deserialize, Serialize};
 use crate::cli::Cli;
 use crate::metrics::Summary;
 
-const SENSITIVE_HEADERS: [&str; 4] = ["authorization", "cookie", "set-cookie", "x-api-key"];
+const SENSITIVE_HEADERS: [&str; 12] = [
+    "authorization",
+    "cookie",
+    "set-cookie",
+    "proxy-authorization",
+    "x-api-key",
+    "x-auth-token",
+    "x-access-token",
+    "api-key",
+    "private-token",
+    "x-csrf-token",
+    "x-xsrf-token",
+    "x-session-token",
+];
 /// Newest archives kept on disk; older ones are pruned when a run is archived.
 use crate::limits::MAX_ARCHIVES;
 
@@ -557,7 +570,7 @@ pub fn archive_run_to(
     }
     let record = RunRecord {
         started_unix: now_unix(),
-        target: target.to_owned(),
+        target: crate::report::redact_url(target),
         mode: mode.to_owned(),
         completed: summary.completed,
         rps: summary.rps,

@@ -90,6 +90,10 @@ if [ "${LAT_SKIP_ATTESTATION:-0}" != "1" ]; then
 fi
 
 mkdir -p "$tmp/unpacked"
+if tar -tvzf "$tmp/$name.tar.gz" | grep -Eq '^[lh]'; then
+    echo "the archive contains links; refusing to extract it" >&2
+    exit 1
+fi
 if tar -tzf "$tmp/$name.tar.gz" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
   echo "The archive contains unsafe paths" >&2
   exit 1

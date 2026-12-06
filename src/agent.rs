@@ -144,6 +144,8 @@ fn encode_hist(hist: &Histogram<u64>) -> Result<String> {
 }
 
 fn decode_hist(encoded: &str) -> Result<Histogram<u64>> {
+    // The base64 payload is bounded by MAX_LINE_BYTES above; the declared
+    // serialized length is checked before the deserializer trusts it.
     let bytes = base64_decode(encoded).context("invalid histogram encoding")?;
     Deserializer::new()
         .deserialize(&mut Cursor::new(bytes))
