@@ -122,6 +122,36 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
             }
         }
     }
+    if cli.agents.is_some() {
+        if cli.rate.is_some() {
+            bail!("--agents runs closed-loop; drop --rate");
+        }
+        if cli.scenario.is_some() {
+            bail!("--agents does not support --scenario");
+        }
+        if cli.raw || cli.ws || cli.sse {
+            bail!("--agents cannot be combined with --raw, --ws or --sse");
+        }
+        if cli.shards > 1 {
+            bail!("--agents distributes the run; drop --shards");
+        }
+        if cli.prometheus.is_some() {
+            bail!("--agents keeps metrics on the agents; drop --prometheus");
+        }
+        if cli.slo.is_some() {
+            bail!("--agents does not support adaptive rate control");
+        }
+        if cli.agent_token.is_none()
+            && std::env::var("LAT_AGENT_TOKEN")
+                .map(|token| token.is_empty())
+                .unwrap_or(true)
+        {
+            bail!("--agents requires --agent-token (or LAT_AGENT_TOKEN)");
+        }
+        if !matches!(scheme.as_str(), "http" | "https") {
+            bail!("--agents needs an http:// or https:// target");
+        }
+    }
     if cli.shards == 0 {
         bail!("--shards must be at least 1");
     }

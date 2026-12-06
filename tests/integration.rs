@@ -143,6 +143,8 @@ fn config(addr: SocketAddr, mode: Mode) -> Config {
         ws: false,
         ws_message: "ping".to_owned(),
         sse: false,
+        agents: Vec::new(),
+        agent_token: None,
     }
 }
 
@@ -452,4 +454,32 @@ async fn ws_mode_round_trips_messages() {
 
     assert!(summary.completed >= 5, "completed={}", summary.completed);
     assert_eq!(summary.transport_errors, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn distributed_run_merges_two_agents() {
+    let addr = spawn_server().await;
+    let token = "shared-secret";
+    let mut agents = Vec::new();
+    for _ in 0..2 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        agents.push(listener.local_addr().unwrap());
+        tokio::spawn(lat::agent::serve(listener, Some(token.to_owned())));
+    }
+
+    let mut base = config(addr, Mode::Closed { concurrency: 4 });
+    base.duration = Duration::from_secs(1);
+    base.agents = agents.clone();
+    base.agent_token = Some(token.to_owned());
+
+    let summary = lat::agent::run(Arc::new(base), agents, Some(token.to_owned()), None)
+        .await
+        .expect("distributed run");
+
+    assert!(summary.completed > 10, "completed={}", summary.completed);
+    assert_eq!(summary.transport_errors, 0, "transport errors");
+    assert_eq!(
+        summary.status_codes.get("200").copied().unwrap_or(0),
+        summary.completed
+    );
 }

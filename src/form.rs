@@ -199,6 +199,8 @@ impl FormData {
             ws: false,
             ws_message: "ping".to_owned(),
             sse: false,
+            agents: None,
+            agent_token: None,
             command: None,
         })
     }

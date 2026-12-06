@@ -1,0 +1,406 @@
+//! Distributed runs: a small master/agent protocol that splits concurrency
+//! across machines and merges their histograms.
+
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use hdrhistogram::serialization::{Deserializer, Serializer, V2Serializer};
+use hdrhistogram::Histogram;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+use clap::Parser;
+
+use crate::cli::Cli;
+use crate::engine::{self, Config};
+use crate::guard;
+use crate::metrics::{Summary, WorkerStats};
+
+/// Upper bound for one protocol line, in bytes.
+const MAX_LINE_BYTES: u64 = 1024 * 1024;
+/// How long the master waits for an agent to accept and answer a job.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Job {
+    #[serde(default)]
+    pub token: Option<String>,
+    pub target: String,
+    pub concurrency: u64,
+    pub duration_secs: u64,
+    pub timeout_secs: u64,
+    #[serde(default)]
+    pub unlimited: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub attempted: u64,
+    #[serde(default)]
+    pub completed: u64,
+    #[serde(default)]
+    pub transport_errors: u64,
+    #[serde(default)]
+    pub http_errors: u64,
+    #[serde(default)]
+    pub server_errors: u64,
+    #[serde(default)]
+    pub checks_failed: u64,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub latency: String,
+    #[serde(default)]
+    pub ttfb: String,
+    #[serde(default)]
+    pub corrected: String,
+    #[serde(default)]
+    pub queue: String,
+    #[serde(default)]
+    pub status: BTreeMap<u16, u64>,
+}
+
+impl Report {
+    fn from_stats(stats: &WorkerStats) -> Result<Self> {
+        Ok(Self {
+            error: None,
+            attempted: stats.attempted,
+            completed: stats.completed,
+            transport_errors: stats.transport_errors,
+            http_errors: stats.http_errors,
+            server_errors: stats.server_errors,
+            checks_failed: stats.checks_failed,
+            bytes: stats.bytes,
+            latency: encode_hist(&stats.latency_us)?,
+            ttfb: encode_hist(&stats.ttfb_us)?,
+            corrected: encode_hist(&stats.corrected_us)?,
+            queue: encode_hist(&stats.queue_us)?,
+            status: stats.status.clone(),
+        })
+    }
+
+    fn into_stats(self) -> Result<WorkerStats> {
+        if let Some(error) = self.error {
+            bail!("agent failed: {error}");
+        }
+        let mut stats = WorkerStats::new();
+        stats.attempted = self.attempted;
+        stats.completed = self.completed;
+        stats.transport_errors = self.transport_errors;
+        stats.http_errors = self.http_errors;
+        stats.server_errors = self.server_errors;
+        stats.checks_failed = self.checks_failed;
+        stats.bytes = self.bytes;
+        stats.latency_us = decode_hist(&self.latency)?;
+        stats.ttfb_us = decode_hist(&self.ttfb)?;
+        stats.corrected_us = decode_hist(&self.corrected)?;
+        stats.queue_us = decode_hist(&self.queue)?;
+        stats.status = self.status;
+        Ok(stats)
+    }
+}
+
+fn encode_hist(hist: &Histogram<u64>) -> Result<String> {
+    let mut bytes = Vec::new();
+    V2Serializer::new()
+        .serialize(hist, &mut bytes)
+        .context("cannot serialize the latency histogram")?;
+    Ok(base64_encode(&bytes))
+}
+
+fn decode_hist(encoded: &str) -> Result<Histogram<u64>> {
+    let bytes = base64_decode(encoded).context("invalid histogram encoding")?;
+    Deserializer::new()
+        .deserialize(&mut Cursor::new(bytes))
+        .context("cannot deserialize the latency histogram")
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(BASE64[(n >> 18) as usize & 63] as char);
+        out.push(BASE64[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            BASE64[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn base64_decode(input: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => bail!("invalid base64 byte"),
+        };
+        acc = (acc << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    let a = left.as_bytes();
+    let b = right.as_bytes();
+    let mut diff = (a.len() ^ b.len()) as u64;
+    for index in 0..a.len().max(b.len()) {
+        let x = *a.get(index).unwrap_or(&0) as u64;
+        let y = *b.get(index).unwrap_or(&0) as u64;
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Split the total concurrency across agents, giving the remainder to the
+/// first ones.
+pub fn split_concurrency(total: usize, agents: usize) -> Vec<u64> {
+    if agents == 0 {
+        return Vec::new();
+    }
+    let base = total / agents;
+    let rest = total % agents;
+    (0..agents)
+        .map(|index| (base + usize::from(index < rest)) as u64)
+        .collect()
+}
+
+pub async fn serve(listener: TcpListener, token: Option<String>) -> Result<()> {
+    let addr = listener
+        .local_addr()
+        .context("cannot read the agent address")?;
+    if !addr.ip().is_loopback() && token.is_none() {
+        bail!("binding a non-loopback agent requires a token");
+    }
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(_) => continue,
+        };
+        let token = token.clone();
+        tokio::spawn(async move {
+            let _ = handle(stream, peer, token).await;
+        });
+    }
+}
+
+async fn handle(stream: TcpStream, peer: SocketAddr, token: Option<String>) -> Result<()> {
+    let (read, mut write) = stream.into_split();
+    let reader = BufReader::new(read);
+    let mut line = String::new();
+    let read = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        reader.take(MAX_LINE_BYTES).read_line(&mut line).await
+    })
+    .await
+    .context("the job request timed out")??;
+    if read == 0 {
+        return Ok(());
+    }
+    let report = match serde_json::from_str::<Job>(line.trim()) {
+        Ok(job) => match run_job(job, token).await {
+            Ok(report) => report,
+            Err(error) => Report::failed(&format!("{error:#}")),
+        },
+        Err(error) => Report::failed(&format!("invalid job from {peer}: {error}")),
+    };
+    let mut body = serde_json::to_vec(&report).context("cannot encode the agent report")?;
+    body.push(b'\n');
+    write
+        .write_all(&body)
+        .await
+        .context("cannot reply to the master")?;
+    write.flush().await?;
+    Ok(())
+}
+
+impl Report {
+    fn failed(message: &str) -> Self {
+        Self {
+            error: Some(message.to_owned()),
+            attempted: 0,
+            completed: 0,
+            transport_errors: 0,
+            http_errors: 0,
+            server_errors: 0,
+            checks_failed: 0,
+            bytes: 0,
+            latency: String::new(),
+            ttfb: String::new(),
+            corrected: String::new(),
+            queue: String::new(),
+            status: BTreeMap::new(),
+        }
+    }
+}
+
+async fn run_job(job: Job, token: Option<String>) -> Result<Report> {
+    match (&token, &job.token) {
+        (Some(expected), Some(given)) if constant_time_eq(expected, given) => {}
+        (None, _) => {}
+        _ => bail!("unauthorized"),
+    }
+    if job.concurrency == 0 {
+        bail!("concurrency must be at least 1");
+    }
+    if job.duration_secs == 0 {
+        bail!("duration must be at least 1 second");
+    }
+    let mut args = vec![
+        "lat".to_owned(),
+        job.target.clone(),
+        "-c".to_owned(),
+        job.concurrency.to_string(),
+        "-d".to_owned(),
+        format!("{}s", job.duration_secs),
+        "--timeout".to_owned(),
+        job.timeout_secs.to_string(),
+        "--no-tui".to_owned(),
+    ];
+    if job.unlimited {
+        args.push("--unlimited".to_owned());
+    }
+    let cli = Cli::try_parse_from(&args).map_err(|error| anyhow::anyhow!("{error}"))?;
+    guard::enforce_caps(&cli)?;
+    let target = cli
+        .target
+        .as_deref()
+        .context("the job has no target")
+        .and_then(guard::validate)?;
+    let cfg = Arc::new(Config::from_cli(&cli, &target)?);
+    let data = engine::run_data(cfg, Instant::now(), None, false).await?;
+    Report::from_stats(&data.stats)
+}
+
+/// Run one distributed load test across the configured agents.
+pub async fn run(
+    cfg: Arc<Config>,
+    mut agents: Vec<SocketAddr>,
+    token: Option<String>,
+    progress: Option<tokio::sync::watch::Sender<Summary>>,
+) -> Result<Summary> {
+    use crate::engine::Mode;
+    let concurrency = match cfg.mode {
+        Mode::Closed { concurrency } => concurrency,
+        Mode::Open { .. } => bail!("distributed runs are closed-loop only; drop -r/--rate"),
+    };
+    if agents.is_empty() {
+        bail!("no agents configured");
+    }
+    agents.sort_unstable();
+    agents.dedup();
+    let target = cfg.uri.to_string();
+    let splits = split_concurrency(concurrency, agents.len());
+    let started = Instant::now();
+    let mut tasks = Vec::with_capacity(agents.len());
+    for (addr, share) in agents.into_iter().zip(splits) {
+        let job = Job {
+            token: token.clone(),
+            target: target.clone(),
+            concurrency: share,
+            duration_secs: cfg.duration.as_secs().max(1),
+            timeout_secs: cfg.timeout.as_secs().max(1),
+            unlimited: true,
+        };
+        tasks.push(tokio::spawn(async move {
+            let mut stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(addr))
+                .await
+                .context("connecting to the agent timed out")?
+                .with_context(|| format!("cannot connect to the agent at {addr}"))?;
+            let mut body = serde_json::to_vec(&job).context("cannot encode the job")?;
+            body.push(b'\n');
+            stream
+                .write_all(&body)
+                .await
+                .with_context(|| format!("cannot send the job to {addr}"))?;
+            let (read, _write) = stream.into_split();
+            let reader = BufReader::new(read);
+            let mut line = String::new();
+            reader
+                .take(MAX_LINE_BYTES)
+                .read_line(&mut line)
+                .await
+                .with_context(|| format!("cannot read the report from {addr}"))?;
+            let report: Report = serde_json::from_str(line.trim())
+                .with_context(|| format!("invalid report from {addr}"))?;
+            report.into_stats().context("agent report")
+        }));
+    }
+
+    let mut stats = WorkerStats::new();
+    for task in tasks {
+        let agent = task.await.context("an agent task panicked")??;
+        stats.merge(agent);
+    }
+    let elapsed = started.elapsed();
+    let summary = crate::metrics::summarize(stats, elapsed, 0);
+    if let Some(tx) = &progress {
+        let _ = tx.send(summary.clone());
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_histograms() {
+        let mut hist = crate::metrics::new_hist();
+        for value in [10u64, 20, 30, 40, 50] {
+            hist.record(value).unwrap();
+        }
+        let encoded = encode_hist(&hist).unwrap();
+        let decoded = decode_hist(&encoded).unwrap();
+        assert_eq!(decoded.len(), 5);
+        assert_eq!(decoded.max(), 50);
+    }
+
+    #[test]
+    fn splits_concurrency_across_agents() {
+        assert_eq!(split_concurrency(10, 3), vec![4, 3, 3]);
+        assert_eq!(split_concurrency(2, 4), vec![1, 1, 0, 0]);
+        assert!(split_concurrency(10, 0).is_empty());
+    }
+
+    #[test]
+    fn compares_tokens_without_leaking_length() {
+        assert!(constant_time_eq("secret", "secret"));
+        assert!(!constant_time_eq("secret", "secre"));
+        assert!(!constant_time_eq("secret", "Secret"));
+    }
+}

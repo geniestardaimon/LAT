@@ -217,6 +217,30 @@ lat http://127.0.0.1:9000/events --sse -c 8 -d 1m
 Both modes are closed-loop only, reject `--rate`, `--raw`, `--scenario` and each other, and
 report per-event or per-message throughput, bytes and errors in the usual output formats.
 
+## Distributed runs
+
+One master can drive several agents. Start an agent on every extra machine:
+
+```bash
+lat agent --bind 0.0.0.0:7878 --token "$LAT_AGENT_TOKEN"
+```
+
+Then point a run at them; the master splits `-c` across the agents and merges their latency
+histograms, so percentiles cover the whole fleet:
+
+```bash
+lat https://api.example.com -c 128 --agents 10.0.0.5:7878,10.0.0.6:7878 \
+  --agent-token "$LAT_AGENT_TOKEN" -d 5m --junit results.xml
+```
+
+- The wire protocol is newline-delimited JSON over TCP: one job, one report, one connection.
+  Agents never accept flags from the master, only target, concurrency, duration and timeout.
+- `--agent-token` (or `LAT_AGENT_TOKEN`) is required and compared in constant time; a
+  non-loopback bind without a token is refused.
+- Distributed runs are closed-loop, HTTP(S) only, and reject `--rate`, `--scenario`, `--shards`,
+  `--slo`, `--prometheus`, `--raw`, `--ws` and `--sse`.
+- Plan for plaintext transport: run agents on a private network or tunnel them over SSH.
+
 ## Scenarios
 
 `--scenario FILE` replaces the single request with a declarative JSON plan: weighted steps,

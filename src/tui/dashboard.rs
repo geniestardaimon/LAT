@@ -223,6 +223,8 @@ mod tests {
             ws: false,
             ws_message: "ping".to_owned(),
             sse: false,
+            agents: Vec::new(),
+            agent_token: None,
         }
     }
 

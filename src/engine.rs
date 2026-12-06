@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -412,6 +412,8 @@ pub struct Config {
     pub ws: bool,
     pub ws_message: String,
     pub sse: bool,
+    pub agents: Vec<SocketAddr>,
+    pub agent_token: Option<String>,
 }
 
 impl Config {
@@ -491,6 +493,12 @@ impl Config {
             ws: cli.ws,
             ws_message: cli.ws_message.clone(),
             sse: cli.sse,
+            agents: parse_agents(cli.agents.as_deref())?,
+            agent_token: cli.agent_token.clone().or_else(|| {
+                std::env::var("LAT_AGENT_TOKEN")
+                    .ok()
+                    .filter(|token| !token.is_empty())
+            }),
         })
     }
 
@@ -547,6 +555,27 @@ fn build_auth(cli: &Cli, headers: &[(String, String)]) -> Result<Option<String>>
         return Ok(Some(format!("Basic {encoded}")));
     }
     Ok(None)
+}
+
+fn parse_agents(raw: Option<&str>) -> Result<Vec<SocketAddr>> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut agents = Vec::new();
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let mut resolved = entry
+            .to_socket_addrs()
+            .with_context(|| format!("cannot resolve agent '{entry}'"))?;
+        let addr = resolved
+            .next()
+            .with_context(|| format!("agent '{entry}' has no usable address"))?;
+        agents.push(addr);
+    }
+    Ok(agents)
 }
 
 fn parse_proxy(raw: &str) -> Result<ProxyConfig> {
@@ -1160,6 +1189,18 @@ pub async fn run_data(
     progress: Option<watch::Sender<Summary>>,
     keep_blobs: bool,
 ) -> Result<RunData> {
+    if !cfg.agents.is_empty() {
+        let agents = cfg.agents.clone();
+        let token = cfg.agent_token.clone();
+        return crate::agent::run(cfg, agents, token, progress)
+            .await
+            .map(|summary| RunData {
+                summary,
+                stats: WorkerStats::new(),
+                steps: Vec::new(),
+                timeline: Vec::new(),
+            });
+    }
     if cfg.raw {
         return run_raw(cfg, deadline, progress).await;
     }

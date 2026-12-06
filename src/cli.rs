@@ -64,6 +64,15 @@ pub struct Cli {
     #[arg(long)]
     pub sse: bool,
 
+    /// Spread the closed-loop run across remote agents: a comma-separated list
+    /// of host:port addresses. Requires --agent-token.
+    #[arg(long, value_name = "ADDR,...")]
+    pub agents: Option<String>,
+
+    /// Shared token presented to every agent (or set LAT_AGENT_TOKEN).
+    #[arg(long)]
+    pub agent_token: Option<String>,
+
     /// Test duration, e.g. 10s, 500ms, 1m.
     #[arg(short = 'd', long, default_value = "10s", value_parser = parse_duration)]
     pub duration: Duration,
@@ -238,6 +247,15 @@ pub enum Command {
     /// Convert a recorded document into a LAT scenario.
     #[command(subcommand)]
     Import(ImportSource),
+    /// Serve distributed jobs for a master running `lat --agents`.
+    Agent {
+        /// Address to bind the agent to.
+        #[arg(long, default_value = "127.0.0.1:7878")]
+        bind: std::net::SocketAddr,
+        /// Shared token; required for non-loopback binds (or LAT_AGENT_TOKEN).
+        #[arg(long)]
+        token: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

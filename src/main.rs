@@ -115,6 +115,20 @@ async fn run() -> Result<ExitCode> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
+            lat::cli::Command::Agent { bind, token } => {
+                let token = token.or_else(|| {
+                    std::env::var("LAT_AGENT_TOKEN")
+                        .ok()
+                        .filter(|token| !token.is_empty())
+                });
+                let listener = tokio::net::TcpListener::bind(bind)
+                    .await
+                    .with_context(|| format!("cannot bind the agent to {bind}"))?;
+                let local = listener.local_addr().unwrap_or(bind);
+                println!("lat agent listening on {local}");
+                lat::agent::serve(listener, token).await?;
+                return Ok(ExitCode::SUCCESS);
+            }
         }
     }
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.1 - 2026-12-06
+
+- `lat agent --bind ADDR --token TOKEN` serves distributed jobs; `--agents ADDR,...` splits a
+  closed-loop run across them and merges their latency histograms, so percentiles cover the
+  whole fleet.
+- The agent protocol is newline-delimited JSON over TCP and carries only target, concurrency,
+  duration and timeout; tokens are compared in constant time and a non-loopback bind requires
+  one.
+- Distributed runs reject `--rate`, `--scenario`, `--shards`, `--slo`, `--prometheus`, `--raw`,
+  `--ws` and `--sse`, and document the plaintext transport caveat.
+
 ## 2.0.0 - 2026-12-06
 
 - `--ws` WebSocket load mode: one connection per worker, `--ws-message` payload, round-trip
