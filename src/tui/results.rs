@@ -176,6 +176,9 @@ mod tests {
             raw: false,
             poisson: false,
             slo: None,
+            ws: false,
+            ws_message: "ping".to_owned(),
+            sse: false,
         };
         let backend = TestBackend::new(110, 34);
         let mut terminal = Terminal::new(backend).unwrap();

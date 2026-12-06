@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.0 - 2026-12-06
+
+- `--ws` WebSocket load mode: one connection per worker, `--ws-message` payload, round-trip
+  latency per message, control frames skipped and automatic reconnect; `ws://` and `wss://`
+  targets are accepted.
+- `--sse` Server-Sent Events mode: consumes `text/event-stream` and measures event
+  inter-arrival latency, with reconnects when the server closes the stream.
+- Both modes refuse `--rate`, `--raw`, `--scenario` and each other, and reuse the existing
+  reports, thresholds and exit codes.
+
 ## 1.3.0 - 2026-12-06
 
 - `--slo METRIC=LIMIT` turns an open-loop run adaptive: a controller re-tunes the offered

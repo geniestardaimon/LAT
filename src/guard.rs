@@ -31,8 +31,8 @@ pub fn validate_pinned(raw: &str, addrs: Vec<SocketAddr>) -> Result<Target> {
 fn validate_with(raw: &str, pinned: Option<Vec<SocketAddr>>) -> Result<Target> {
     let url = Url::parse(raw).with_context(|| format!("'{raw}' is not a valid URL"))?;
     match url.scheme() {
-        "http" | "https" => {}
-        other => bail!("unsupported scheme '{other}': only http and https are allowed"),
+        "http" | "https" | "ws" | "wss" => {}
+        other => bail!("unsupported scheme '{other}': only http, https, ws and wss are allowed"),
     }
     if !url.username().is_empty() || url.password().is_some() {
         bail!("target URLs must not contain credentials; use --bearer or --basic");
@@ -75,6 +75,36 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     }
     if cli.poisson && cli.rate.is_none() {
         bail!("--poisson requires -r/--rate (closed-loop runs have no scheduled arrivals)");
+    }
+    let scheme = cli
+        .target
+        .as_deref()
+        .unwrap_or_default()
+        .split("://")
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let websocket = scheme == "ws" || scheme == "wss";
+    if cli.ws && !websocket {
+        bail!("--ws needs a ws:// or wss:// target");
+    }
+    if websocket && !cli.ws {
+        bail!("ws:// targets require --ws");
+    }
+    if cli.ws && cli.sse {
+        bail!("--ws and --sse are separate modes; pick one");
+    }
+    if (cli.ws || cli.sse) && cli.raw {
+        bail!("--raw cannot be combined with --ws or --sse");
+    }
+    if (cli.ws || cli.sse) && cli.rate.is_some() {
+        bail!("--ws and --sse run in closed-loop mode only; drop --rate");
+    }
+    if (cli.ws || cli.sse) && cli.scenario.is_some() {
+        bail!("--ws and --sse do not take scenario steps");
+    }
+    if cli.sse && websocket {
+        bail!("--sse needs an http:// or https:// target");
     }
     if cli.slo.is_some() {
         if cli.rate.is_none() {

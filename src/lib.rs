@@ -15,9 +15,11 @@ pub mod report;
 pub mod scenario;
 pub mod shard;
 pub mod slo;
+pub mod sse;
 pub mod threshold;
 pub mod timefmt;
 pub mod tui;
+pub mod wsio;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("LAT_COMMIT"), ")");

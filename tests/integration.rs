@@ -33,6 +33,23 @@ async fn use_token(axum::extract::Path(token): axum::extract::Path<String>) -> S
     }
 }
 
+async fn events() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/event-stream")],
+        "event: tick\ndata: one\n\ndata: two\n\ndata: three\n\n",
+    )
+}
+
+async fn ws_echo(ws: axum::extract::WebSocketUpgrade) -> impl IntoResponse {
+    ws.on_upgrade(|mut socket| async move {
+        while let Some(Ok(message)) = socket.recv().await {
+            if socket.send(message).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 async fn spawn_server() -> SocketAddr {
     let app = Router::new()
         .route("/", get(|| async { "ok" }))
@@ -42,7 +59,9 @@ async fn spawn_server() -> SocketAddr {
         .route("/cookie", get(cookie))
         .route("/item/{id}", get(item))
         .route("/token", get(token))
-        .route("/use/{token}", get(use_token));
+        .route("/use/{token}", get(use_token))
+        .route("/events", get(events))
+        .route("/ws", get(ws_echo));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -121,6 +140,9 @@ fn config(addr: SocketAddr, mode: Mode) -> Config {
         raw: false,
         poisson: false,
         slo: None,
+        ws: false,
+        ws_message: "ping".to_owned(),
+        sse: false,
     }
 }
 
@@ -396,4 +418,38 @@ async fn http_errors_reach_the_error_rate_gate() {
     assert!(lat::threshold::parse("error-rate=0%")
         .unwrap()
         .breached(&summary));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sse_mode_counts_stream_events() {
+    let addr = spawn_server().await;
+    let mut base = config(addr, Mode::Closed { concurrency: 2 });
+    base.uri = format!("http://{addr}/events").parse().unwrap();
+    base.sse = true;
+    base.duration = Duration::from_millis(800);
+    let deadline = Instant::now() + Duration::from_millis(800);
+
+    let summary = engine::run(Arc::new(base), deadline, None)
+        .await
+        .expect("run");
+
+    assert!(summary.completed >= 3, "completed={}", summary.completed);
+    assert_eq!(summary.transport_errors, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ws_mode_round_trips_messages() {
+    let addr = spawn_server().await;
+    let mut base = config(addr, Mode::Closed { concurrency: 2 });
+    base.uri = format!("ws://{addr}/ws").parse().unwrap();
+    base.ws = true;
+    base.duration = Duration::from_millis(800);
+    let deadline = Instant::now() + Duration::from_millis(800);
+
+    let summary = engine::run(Arc::new(base), deadline, None)
+        .await
+        .expect("run");
+
+    assert!(summary.completed >= 5, "completed={}", summary.completed);
+    assert_eq!(summary.transport_errors, 0);
 }

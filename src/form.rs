@@ -196,6 +196,9 @@ impl FormData {
             slo: None,
             rate_min: None,
             rate_max: None,
+            ws: false,
+            ws_message: "ping".to_owned(),
+            sse: false,
             command: None,
         })
     }

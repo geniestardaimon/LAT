@@ -44,6 +44,8 @@ authorized for automation), and every run is logged locally.
   thresholds and a JUnit XML report (`--junit`)
 - Variable capture in scenarios (`capture` + `${name}` chaining) so a login token can feed
   authenticated steps
+- WebSocket load mode (`--ws` with `--ws-message`) and Server-Sent Events mode (`--sse`) that
+  measure message round trips and event inter-arrival latency
 - Text report, JSON report (`--json`), NDJSON event stream (`--ndjson`), HTML report (`--html`), append-only run log (`~/.lat/runs.log`)
 - Live Prometheus endpoint (`--prometheus 127.0.0.1:9100`) with counters and latency gauges
 - Baseline comparison against a previous JSON report (`--baseline run.json`)
@@ -195,6 +197,25 @@ per-step stats, TTFB or corrected latency.
   flags, `--prometheus`, `--ndjson`, `--csv` and `--html`.
 - Loopback, 10 s, 64 workers: about 179k req/s in `--raw` against 118k req/s in the default
   mode on the same machine, p50 0.34 ms against 0.52 ms, no errors.
+
+## WebSocket and SSE
+
+Two protocol modes reuse the same counters, thresholds and reports:
+
+- `--ws` connects once per worker to a `ws://` or `wss://` target and measures the round trip of
+  every message. `--ws-message TEXT` sets the payload (default `ping`). Ping, pong and other
+  control frames are skipped, and a closed socket reconnects.
+- `--sse` consumes a `text/event-stream` on an `http://` or `https://` target and measures the
+  inter-arrival latency of `data:` lines, so the histogram describes the event stream instead of
+  a request.
+
+```bash
+lat ws://127.0.0.1:9001/feed --ws --ws-message '{"op":"ping"}' -c 32 -d 1m
+lat http://127.0.0.1:9000/events --sse -c 8 -d 1m
+```
+
+Both modes are closed-loop only, reject `--rate`, `--raw`, `--scenario` and each other, and
+report per-event or per-message throughput, bytes and errors in the usual output formats.
 
 ## Scenarios
 

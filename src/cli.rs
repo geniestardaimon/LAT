@@ -50,6 +50,20 @@ pub struct Cli {
     #[arg(long)]
     pub rate_max: Option<f64>,
 
+    /// Talk to the target over WebSocket: one connection per worker, and every
+    /// message send is measured as a round trip. Use a ws:// or wss:// target.
+    #[arg(long)]
+    pub ws: bool,
+
+    /// Message sent by each WebSocket round trip.
+    #[arg(long, default_value = "ping")]
+    pub ws_message: String,
+
+    /// Consume a Server-Sent Events stream and measure event inter-arrival
+    /// latency instead of request latency. Use an http:// or https:// target.
+    #[arg(long)]
+    pub sse: bool,
+
     /// Test duration, e.g. 10s, 500ms, 1m.
     #[arg(short = 'd', long, default_value = "10s", value_parser = parse_duration)]
     pub duration: Duration,

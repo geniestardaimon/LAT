@@ -409,6 +409,9 @@ pub struct Config {
     pub raw: bool,
     pub poisson: bool,
     pub slo: Option<crate::slo::Slo>,
+    pub ws: bool,
+    pub ws_message: String,
+    pub sse: bool,
 }
 
 impl Config {
@@ -485,6 +488,9 @@ impl Config {
                 .as_deref()
                 .map(|spec| crate::slo::parse(spec, cli.rate_min, cli.rate_max))
                 .transpose()?,
+            ws: cli.ws,
+            ws_message: cli.ws_message.clone(),
+            sse: cli.sse,
         })
     }
 
@@ -1157,7 +1163,13 @@ pub async fn run_data(
     if cfg.raw {
         return run_raw(cfg, deadline, progress).await;
     }
+    if cfg.ws {
+        return run_ws(cfg, deadline, progress).await;
+    }
     let client = build_client(&cfg)?;
+    if cfg.sse {
+        return run_sse(client, cfg, deadline, progress).await;
+    }
     let started = Instant::now();
 
     let sink = Arc::new(LiveSink::default());
@@ -1351,6 +1363,139 @@ async fn run_raw(
         steps: Vec::new(),
         timeline: Vec::new(),
     })
+}
+
+async fn run_ws(
+    cfg: Arc<Config>,
+    deadline: Instant,
+    progress: Option<watch::Sender<Summary>>,
+) -> Result<RunData> {
+    let started = Instant::now();
+    let configured_end = started + cfg.duration;
+    let end = if deadline > started {
+        deadline.min(configured_end)
+    } else {
+        configured_end
+    };
+    let workers = match cfg.mode {
+        Mode::Closed { concurrency } => concurrency.max(1),
+        Mode::Open { .. } => bail!("--ws runs in closed-loop mode only; drop --rate"),
+    };
+    let url = cfg.uri.to_string();
+    let payload = Arc::new(cfg.ws_message.clone());
+    let handles: Vec<_> = (0..workers)
+        .map(|_| {
+            tokio::spawn(crate::wsio::worker(
+                url.clone(),
+                payload.clone(),
+                cfg.timeout,
+                end,
+            ))
+        })
+        .collect();
+    let mut stats = WorkerStats::new();
+    for handle in handles {
+        stats.merge(handle.await.context("a websocket worker panicked")?);
+    }
+    let elapsed = Instant::now().saturating_duration_since(started);
+    let summary = summarize(stats.clone(), elapsed, 0);
+    if let Some(tx) = &progress {
+        let _ = tx.send(summary.clone());
+    }
+    Ok(RunData {
+        summary,
+        stats,
+        steps: Vec::new(),
+        timeline: Vec::new(),
+    })
+}
+
+async fn run_sse(
+    client: HttpClient,
+    cfg: Arc<Config>,
+    deadline: Instant,
+    progress: Option<watch::Sender<Summary>>,
+) -> Result<RunData> {
+    let started = Instant::now();
+    let configured_end = started + cfg.duration;
+    let end = if deadline > started {
+        deadline.min(configured_end)
+    } else {
+        configured_end
+    };
+    let workers = match cfg.mode {
+        Mode::Closed { concurrency } => concurrency.max(1),
+        Mode::Open { .. } => bail!("--sse runs in closed-loop mode only; drop --rate"),
+    };
+    let handles: Vec<_> = (0..workers)
+        .map(|_| tokio::spawn(sse_worker(client.clone(), cfg.clone(), end)))
+        .collect();
+    let mut stats = WorkerStats::new();
+    for handle in handles {
+        stats.merge(handle.await.context("an sse worker panicked")?);
+    }
+    let elapsed = Instant::now().saturating_duration_since(started);
+    let summary = summarize(stats.clone(), elapsed, 0);
+    if let Some(tx) = &progress {
+        let _ = tx.send(summary.clone());
+    }
+    Ok(RunData {
+        summary,
+        stats,
+        steps: Vec::new(),
+        timeline: Vec::new(),
+    })
+}
+
+async fn sse_worker(client: HttpClient, cfg: Arc<Config>, end: Instant) -> WorkerStats {
+    let mut stats = WorkerStats::new();
+    let vars = crate::capture::Vars::new();
+    'streams: while Instant::now() < end {
+        let mut request = match make_request(&cfg, None, None, &vars) {
+            Ok(request) => request,
+            Err(_) => {
+                stats.record_failure();
+                continue;
+            }
+        };
+        request.headers_mut().insert(
+            hyper::header::ACCEPT,
+            hyper::header::HeaderValue::from_static("text/event-stream"),
+        );
+        let response = match tokio::time::timeout(cfg.timeout, client.request(request)).await {
+            Ok(Ok(response)) => response,
+            _ => {
+                stats.record_failure();
+                continue;
+            }
+        };
+        let status = response.status().as_u16();
+        let mut body = response.into_body();
+        let mut events = crate::sse::Events::new();
+        let mut last = Instant::now();
+        loop {
+            let now = Instant::now();
+            if now >= end {
+                break 'streams;
+            }
+            let wait = end.saturating_duration_since(now);
+            match tokio::time::timeout(wait, body.frame()).await {
+                Ok(Some(Ok(frame))) => {
+                    let chunk = match frame.into_data() {
+                        Ok(data) => data,
+                        Err(_) => Bytes::new(),
+                    };
+                    for bytes in events.push(&chunk) {
+                        let at = Instant::now();
+                        stats.record_raw_success(status, at.duration_since(last), bytes as u64);
+                        last = at;
+                    }
+                }
+                _ => continue 'streams,
+            }
+        }
+    }
+    stats
 }
 
 async fn closed_worker(

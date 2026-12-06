@@ -220,6 +220,9 @@ mod tests {
             raw: false,
             poisson: false,
             slo: None,
+            ws: false,
+            ws_message: "ping".to_owned(),
+            sse: false,
         }
     }
 
