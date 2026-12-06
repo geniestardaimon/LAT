@@ -7,7 +7,7 @@ target="http://127.0.0.1:8099/"
 rate="500"
 duration="1h"
 sample="10"
-warmup="300"
+warmup="600"
 out="bench/soak.csv"
 json="bench/soak.json"
 

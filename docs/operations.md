@@ -26,7 +26,7 @@ change only when the median improves and p99 does not regress.
 ./scripts/soak.sh -t http://127.0.0.1:8099 -r 500 -d 1h -o bench/soak.csv -j bench/soak.json
 ```
 
-The harness samples RSS every 10 s, takes a baseline after 300 s and exits non-zero when
+The harness samples RSS every 10 s, takes a baseline after 600 s and exits non-zero when
 the drift exceeds 5 %. Record the result in `bench/RESULTS.md`.
 
 ## Distributed run

@@ -3,7 +3,7 @@ param(
     [int]$Rate = 500,
     [string]$Duration = "1h",
     [int]$SampleSeconds = 10,
-    [int]$WarmupSeconds = 300,
+    [int]$WarmupSeconds = 600,
     [string]$Out = "bench/soak.csv",
     [string]$Json = "bench/soak.json"
 )

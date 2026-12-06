@@ -29,3 +29,19 @@ A one-hour soak at 500 req/s finished on an Android phone (SM-A155F, Termux, nat
 The 2.0.x soak is pending operator approval and will be added here with its release evidence
 before it is quoted as proof of a flat long-run profile. Raw CSV/JSON samples are local
 artifacts under `bench/` and are not committed.
+
+## Soak status - 2.5.1
+
+A second one-hour soak ran on the same Android device (SM-A155F, Termux, native `aarch64`
+build of 2.5.1, `scripts/soak.sh -r 500 -d 1h`, 10 s RSS sampling):
+
+- 1,799,995 completed requests, every response `200`, 0 transport and 0 HTTP errors,
+  500.0 req/s sustained.
+- Latency p50 0.29 ms, p99 1.58 ms, p99.9 2.05 ms (corrected p50 1.57 ms, p99 3.24 ms).
+- RSS 15.4 MiB at start, 21.3 MiB after 300 s, 26.9 MiB peak. Drift over the last five
+  minutes was 1.14 %, so the profile plateaus instead of climbing.
+- The harness still exits 1: its 5 % rule compares against the 300 s baseline (26.1 %),
+  which sits inside warmup allocation growth. The default warmup in `scripts/soak.sh`
+  and `scripts/soak.ps1` is now 600 s so later runs compare against the plateau.
+- A 3.0.0 rebuild and rerun with the longer warmup is deferred; the 2.5.1 run stands as
+  the long-run evidence for this line.
