@@ -1,7 +1,7 @@
-//! Minimal HTTP/1.1 transport used by `--raw`.
+//! Minimal HTTP/1.1 transport used by `--transport raw` and `--transport fast`.
 //!
 //! The default engine runs every request through hyper and records a full set of
-//! analytics. `--raw` trades that detail for throughput: one prebuilt request,
+//! analytics. `--transport raw` trades that detail for throughput: one prebuilt request,
 //! keep-alive sockets and a single latency histogram per worker.
 
 use std::io::Write as _;
@@ -27,7 +27,7 @@ pub struct Endpoint {
 
 pub fn build(cfg: &Config) -> Result<Endpoint> {
     if cfg.uri.scheme_str() != Some("http") {
-        bail!("--raw supports http:// targets only");
+        bail!("the hand-written transport supports http:// targets only");
     }
     let authority = cfg
         .uri
@@ -43,7 +43,7 @@ pub fn build(cfg: &Config) -> Result<Endpoint> {
         .pinned
         .first()
         .copied()
-        .context("--raw needs a resolved target address")?;
+        .context("the hand-written transport needs a resolved target address")?;
 
     let mut request = Vec::with_capacity(256 + cfg.body.len());
     write!(request, "{} {} HTTP/1.1\r\n", cfg.method, path)?;

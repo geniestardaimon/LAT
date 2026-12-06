@@ -27,7 +27,7 @@ authorized for automation), and every run is logged locally.
   instead of evenly spaced
 - Keep-alive connection pooling, HTTP/1.1 and HTTP/2 (ALPN on TLS; `--http2` forces h2 prior
   knowledge on cleartext targets)
-- Raw throughput mode (`--raw`): a hand-written HTTP/1.1 keep-alive path with preformatted
+- Raw throughput mode (`--transport raw`): a hand-written HTTP/1.1 keep-alive path with preformatted
   requests and counters-only bookkeeping for `http://` targets in closed-loop runs
 - TLS via rustls: system roots, extra `--ca-cert` bundles, mutual TLS with `--client-cert` and
   `--client-key`, and an explicit `--insecure` switch for controlled targets
@@ -195,27 +195,26 @@ and cuts it 15% when the limit is exceeded. `--rate-min`/`--rate-max` bound the 
 (defaults 10 and 1,000,000 rps). Supported metrics are `p50`, `p90`, `p99`, `p99.9` and
 `error-rate`. The final rate and the peak reached are printed when the run ends; the report
 itself shows the traffic that actually ran. Adaptive runs need `-r/--rate`, cannot be
-combined with `--raw`, and ignore scenario ramps because the controller owns pacing.
+combined with `--transport raw`, and ignore scenario ramps because the controller owns pacing.
 
-## Fast mode
+## Fast transport
 
-`--fast` keeps the hand-written HTTP/1.1 keep-alive transport but records the
+`--transport fast` keeps the hand-written HTTP/1.1 keep-alive transport but records the
 same analytics as the default engine: latency, time to first byte, status
 codes and response bytes.
 
 ```sh
-lat http://127.0.0.1:8099 -c 64 --fast
+lat http://127.0.0.1:8099 -c 64 --transport fast
 ```
 
-It is limited to plain `http://` targets in closed-loop mode. `--fast` is
-mutually exclusive with `--raw`, and it refuses `--rate`, `--scenario`,
+It is limited to plain `http://` targets in closed-loop mode. It refuses `--rate`, `--scenario`,
 `--proxy`, `--http2`/`--no-http2` and the TLS flags rather than quietly
-ignoring them. Use `--raw` when you only need counters, and the default engine
+ignoring them. Use `--transport raw` when you only need counters, and the default engine
 when you need scenarios, cookies, TLS, HTTP/2 or a proxy.
 
-## Raw mode
+## Raw transport
 
-`--raw` replaces the HTTP stack with a hand-written HTTP/1.1 keep-alive transport on
+`--transport raw` replaces the HTTP stack with a hand-written HTTP/1.1 keep-alive transport on
 `tokio::TcpStream`. The request is formatted once, the response head and body are parsed in a
 reused buffer, and only counters plus a latency histogram are recorded: no timeline samples,
 per-step stats, TTFB or corrected latency.
@@ -223,7 +222,7 @@ per-step stats, TTFB or corrected latency.
 - Closed-loop only (`-c`); `http://` targets only.
 - Rejected together with `--rate`, `--scenario`, `--proxy`, `--cookie-jar`, `--http2`, TLS
   flags, `--prometheus`, `--ndjson`, `--csv` and `--html`.
-- Loopback, 10 s, 64 workers: about 179k req/s in `--raw` against 118k req/s in the default
+- Loopback, 10 s, 64 workers: about 179k req/s in `--transport raw` against 118k req/s in the default
   mode on the same machine, p50 0.34 ms against 0.52 ms, no errors.
 
 ## WebSocket and SSE
@@ -242,7 +241,7 @@ lat ws://127.0.0.1:9001/feed --ws --ws-message '{"op":"ping"}' -c 32 -d 1m
 lat http://127.0.0.1:9000/events --sse -c 8 -d 1m
 ```
 
-Both modes are closed-loop only, reject `--rate`, `--raw`, `--scenario` and each other, and
+Both modes are closed-loop only, reject `--rate`, `--scenario` and TLS/proxy options, and
 report per-event or per-message throughput, bytes and errors in the usual output formats.
 
 ## Distributed runs
@@ -266,7 +265,7 @@ lat https://api.example.com -c 128 --agents 10.0.0.5:7878,10.0.0.6:7878 \
 - `--agent-token` (or `LAT_AGENT_TOKEN`) is required and compared in constant time; a
   non-loopback bind without a token is refused.
 - Distributed runs are closed-loop, HTTP(S) only, and reject `--rate`, `--scenario`, `--shards`,
-  `--slo`, `--prometheus`, `--raw`, `--ws` and `--sse`.
+  `--slo`, `--prometheus`, `--transport raw`, `--ws` and `--sse`.
 - Plan for plaintext transport: run agents on a private network or tunnel them over SSH.
 
 ## Scenarios

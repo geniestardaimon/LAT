@@ -41,6 +41,28 @@ pub struct Job {
     pub timeout_secs: u64,
     #[serde(default)]
     pub unlimited: bool,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub headers: Vec<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub auth: Option<String>,
+    #[serde(default)]
+    pub insecure: bool,
+    #[serde(default)]
+    pub ca_cert: Option<String>,
+    #[serde(default)]
+    pub client_cert: Option<String>,
+    #[serde(default)]
+    pub client_key: Option<String>,
+    #[serde(default)]
+    pub http2: bool,
+    #[serde(default)]
+    pub no_http2: bool,
+    #[serde(default)]
+    pub transport: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,6 +356,47 @@ async fn run_job(job: Job, token: Option<String>, allow_public: bool) -> Result<
         job.timeout_secs.to_string(),
         "--no-tui".to_owned(),
     ];
+    if let Some(method) = &job.method {
+        args.push("-m".to_owned());
+        args.push(method.clone());
+    }
+    for header in &job.headers {
+        args.push("-H".to_owned());
+        args.push(header.clone());
+    }
+    if let Some(body) = &job.body {
+        args.push("-b".to_owned());
+        args.push(body.clone());
+    }
+    if let Some(auth) = &job.auth {
+        args.push("-H".to_owned());
+        args.push(format!("Authorization: {auth}"));
+    }
+    if job.insecure {
+        args.push("--insecure".to_owned());
+    }
+    if let Some(path) = &job.ca_cert {
+        args.push("--ca-cert".to_owned());
+        args.push(path.clone());
+    }
+    if let Some(path) = &job.client_cert {
+        args.push("--client-cert".to_owned());
+        args.push(path.clone());
+    }
+    if let Some(path) = &job.client_key {
+        args.push("--client-key".to_owned());
+        args.push(path.clone());
+    }
+    if job.http2 {
+        args.push("--http2".to_owned());
+    }
+    if job.no_http2 {
+        args.push("--no-http2".to_owned());
+    }
+    if let Some(transport) = &job.transport {
+        args.push("--transport".to_owned());
+        args.push(transport.clone());
+    }
     if job.unlimited {
         args.push("--unlimited".to_owned());
     }
@@ -378,6 +441,45 @@ pub async fn run(
     agents.sort_unstable();
     agents.dedup();
     let target = cfg.uri.to_string();
+    let method = Some(cfg.method.to_string());
+    let headers: Vec<String> = cfg
+        .headers
+        .iter()
+        .filter(|(name, _)| {
+            !matches!(
+                name.to_ascii_lowercase().as_str(),
+                "host" | "content-length" | "connection" | "transfer-encoding"
+            )
+        })
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect();
+    let body = if cfg.body.is_empty() {
+        None
+    } else {
+        Some(
+            std::str::from_utf8(&cfg.body)
+                .context("distributed runs require a UTF-8 request body")?
+                .to_owned(),
+        )
+    };
+    let auth = cfg.auth.clone();
+    let insecure = cfg.tls.insecure;
+    let ca_cert = cfg
+        .tls
+        .ca_cert
+        .as_ref()
+        .map(|path| path.display().to_string());
+    let client_cert = cfg
+        .tls
+        .client_cert
+        .as_ref()
+        .map(|path| path.display().to_string());
+    let client_key = cfg
+        .tls
+        .client_key
+        .as_ref()
+        .map(|path| path.display().to_string());
+    let http2 = cfg.http2_only;
     let splits = split_concurrency(concurrency, agents.len());
     let started = Instant::now();
     let mut tasks = Vec::with_capacity(agents.len());
@@ -393,6 +495,17 @@ pub async fn run(
             duration_secs: cfg.duration.as_secs().max(1),
             timeout_secs: cfg.timeout.as_secs().max(1),
             unlimited: true,
+            method: method.clone(),
+            headers: headers.clone(),
+            body: body.clone(),
+            auth: auth.clone(),
+            insecure,
+            ca_cert: ca_cert.clone(),
+            client_cert: client_cert.clone(),
+            client_key: client_key.clone(),
+            http2,
+            no_http2: false,
+            transport: None,
         };
         let wait = Duration::from_secs(job.duration_secs).saturating_add(HANDSHAKE_TIMEOUT);
         tasks.push(tokio::spawn(async move {

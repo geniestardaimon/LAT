@@ -46,7 +46,7 @@ function Invoke-Run([string]$exe, [int]$duration, [string]$json) {
     $argv = @($Target, "-d", "${duration}s", "--no-tui", "--unlimited", "--json", $json)
     if ($Rate -gt 0) { $argv += @("--rate", "$Rate", "--workers", "128") }
     else { $argv += @("-c", "$Concurrency") }
-    if ($Raw) { $argv += "--raw" }
+    if ($Raw) { $argv += "--transport"; $argv += "raw" }
     $quoted = $argv | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
     $info = [System.Diagnostics.ProcessStartInfo]::new($exe)
     $info.Arguments = $quoted -join ' '

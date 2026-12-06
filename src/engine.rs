@@ -408,8 +408,7 @@ pub struct Config {
     pub ndjson: Option<PathBuf>,
     pub prometheus: Option<SocketAddr>,
     pub prometheus_token: Option<String>,
-    pub raw: bool,
-    pub fast: bool,
+    pub transport: crate::cli::Transport,
     pub poisson: bool,
     pub slo: Option<crate::slo::Slo>,
     pub ws: bool,
@@ -502,8 +501,7 @@ impl Config {
                     .ok()
                     .filter(|token| !token.is_empty())
             }),
-            raw: cli.raw,
-            fast: cli.fast,
+            transport: cli.transport,
             poisson: cli.poisson && cli.rate.is_some(),
             slo: cli
                 .slo
@@ -1282,10 +1280,10 @@ pub async fn run_data(
                 timeline: Vec::new(),
             });
     }
-    if cfg.raw {
+    if cfg.transport == crate::cli::Transport::Raw {
         return run_raw(cfg, deadline, progress).await;
     }
-    if cfg.fast {
+    if cfg.transport == crate::cli::Transport::Fast {
         return run_fast(cfg, deadline, progress).await;
     }
     if cfg.ws {
@@ -1471,7 +1469,7 @@ async fn run_fast(
     progress: Option<watch::Sender<Summary>>,
 ) -> Result<RunData> {
     if let Mode::Open { .. } = cfg.mode {
-        bail!("--fast runs in closed-loop mode only; drop --rate");
+        bail!("--transport fast runs in closed-loop mode only; drop --rate");
     }
     let endpoint = Arc::new(crate::rawio::build(&cfg)?);
     let started = Instant::now();
@@ -1485,7 +1483,7 @@ async fn run_fast(
     };
     let workers = match cfg.mode {
         Mode::Closed { concurrency } => concurrency.max(1),
-        Mode::Open { .. } => bail!("--fast runs in closed-loop mode only; drop --rate"),
+        Mode::Open { .. } => bail!("--transport fast runs in closed-loop mode only; drop --rate"),
     };
     let mut group = TaskGroup::new();
     for _ in 0..workers {
@@ -1543,7 +1541,7 @@ async fn run_raw(
     };
     let workers = match cfg.mode {
         Mode::Closed { concurrency } => concurrency.max(1),
-        Mode::Open { .. } => bail!("--raw runs in closed-loop mode only; drop --rate"),
+        Mode::Open { .. } => bail!("--transport raw runs in closed-loop mode only; drop --rate"),
     };
     let mut group = TaskGroup::new();
     for _ in 0..workers {

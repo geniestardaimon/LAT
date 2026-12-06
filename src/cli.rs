@@ -1,7 +1,25 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+
+/// Request transport used for HTTP targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Transport {
+    /// hyper client: HTTP/2, TLS, proxies, cookies, scenarios.
+    Hyper,
+    /// Hand-written HTTP/1.1 keep-alive: counters and latency only.
+    Raw,
+    /// Hand-written HTTP/1.1 keep-alive with full analytics.
+    Fast,
+}
+
+impl Transport {
+    /// True for the transports that use the hand-written client.
+    pub fn is_handwritten(self) -> bool {
+        matches!(self, Self::Raw | Self::Fast)
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -37,10 +55,11 @@ pub struct Cli {
     #[arg(long)]
     pub poisson: bool,
 
-    /// Use the hand-written HTTP/1.1 transport while keeping full analytics
-    /// (latency, time to first byte, status codes). Plain http targets only.
-    #[arg(long)]
-    pub fast: bool,
+    /// Request transport: `hyper` (default, full features), `raw` (counters and
+    /// latency only) or `fast` (raw loop with full analytics). Raw and fast
+    /// reject rate, scenario, proxy, cookies, TLS and HTTP/2.
+    #[arg(long, value_enum, default_value_t = Transport::Hyper)]
+    pub transport: Transport,
 
     /// Adaptive mode: steer the offered rate towards METRIC=LIMIT, for
     /// example `--slo p99=50ms`. Requires -r/--rate as the starting point.
@@ -220,12 +239,6 @@ pub struct Cli {
     /// Disable the live dashboard and print only the final report.
     #[arg(long)]
     pub no_tui: bool,
-
-    /// Raw throughput mode: keep-alive HTTP/1.1 over plain TCP with counters and
-    /// latency only. Closed-loop, http:// targets only; no scenario, proxy,
-    /// cookies, TLS, HTTP/2, timeline, NDJSON, CSV, HTML or Prometheus output.
-    #[arg(long)]
-    pub raw: bool,
 
     /// Fail with exit code 2 when a metric breaches the limit, e.g. --fail-on p99=500ms
     /// or --fail-on error-rate=1%. Repeatable.

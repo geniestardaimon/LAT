@@ -28,7 +28,7 @@ exit codes or on-disk schemas waits for a major version.
 - 1.2.0: `lat import har` and `lat import openapi` scenario importers.
 - 1.1.9: variable capture and `${name}` chaining in scenarios.
 - 1.1.8: response expectations, per-step thresholds, `--junit` and `lat compare`.
-- 1.1.7: `--raw` hand-written HTTP/1.1 transport and `scripts/soak.sh`.
+- 1.1.7: `--transport raw` hand-written HTTP/1.1 transport and `scripts/soak.sh`.
 - 1.1.1 to 1.1.6: security remediation, artifact attestations, tag provenance and release
   workflow hardening; see `CHANGELOG.md`.
 - 1.1.0: config files, advanced setup page, partial summaries, closed-loop correction.

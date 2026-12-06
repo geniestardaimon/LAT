@@ -10,9 +10,7 @@ fn cli_reference_covers_every_flag() {
     let help = fs::read_to_string(repo("docs/cli-reference.md")).expect("cli reference missing");
     let reference = include_str!("../docs/cli-reference.md");
     assert_eq!(help, reference, "cli reference is not valid utf-8 text");
-    for flag in [
-        "--raw", "--fast", "--slo", "--agents", "--shards", "--junit",
-    ] {
+    for flag in ["--transport", "--slo", "--agents", "--shards", "--junit"] {
         assert!(reference.contains(flag), "cli reference is missing {flag}");
     }
 }

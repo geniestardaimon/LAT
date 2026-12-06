@@ -16,7 +16,7 @@ Transport and analysis modules sit beside the engine and are selected by `engine
 | Module | Mode | Transport |
 | --- | --- | --- |
 | `engine` (hyper) | default | HTTP/1.1 + HTTP/2, TLS, proxy, cookies, scenarios |
-| `rawio` | `--raw` / `--fast` | hand-written HTTP/1.1 keep-alive, plain http |
+| `rawio` | `--transport raw` / `--transport fast` | hand-written HTTP/1.1 keep-alive, plain http |
 | `wsio` | `--ws` | WebSocket over tokio-tungstenite |
 | `sse` (in engine) | `--sse` | Server-sent events over the hyper client |
 | `agent` | `--agents` / `lat agent` | newline-delimited JSON over TCP, one job per connection |

@@ -190,8 +190,8 @@ pub fn active_flags(cli: &Cli) -> Vec<&'static str> {
             active.push(name);
         }
     };
-    push("--fast", cli.fast);
-    push("--raw", cli.raw);
+    push("--fast", cli.transport == crate::cli::Transport::Fast);
+    push("--raw", cli.transport == crate::cli::Transport::Raw);
     push("--ws", cli.ws);
     push("--sse", cli.sse);
     push("--rate", cli.rate.is_some());
@@ -314,7 +314,18 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if cli.client_cert.is_some() != cli.client_key.is_some() {
         bail!("--client-cert and --client-key must be provided together");
     }
-    if cli.raw {
+    if (cli.ws || cli.sse) && (cli.ndjson.is_some() || cli.prometheus.is_some()) {
+        bail!("--ws and --sse write the terminal and JSON report only; drop --ndjson/--prometheus");
+    }
+    if cli.transport == crate::cli::Transport::Fast {
+        if cli.cookie_jar {
+            bail!("--transport fast does not support --cookie-jar");
+        }
+        if cli.prometheus.is_some() || cli.ndjson.is_some() {
+            bail!("--transport fast writes the terminal and JSON report only; drop --prometheus/--ndjson");
+        }
+    }
+    if cli.transport == crate::cli::Transport::Raw {
         if cli.rate.is_some() {
             bail!("--raw runs closed-loop; drop --rate");
         }
@@ -563,9 +574,10 @@ mod tests {
                 "unknown flag in the conflict table: {name}"
             );
         }
-        let mut cli = Cli::parse_from(["lat", "http://127.0.0.1/", "--raw", "-r", "10"]);
+        let mut cli =
+            Cli::parse_from(["lat", "http://127.0.0.1/", "--transport", "raw", "-r", "10"]);
         assert!(enforce_caps(&cli).is_err());
-        cli.raw = false;
+        cli.transport = crate::cli::Transport::Hyper;
         assert!(enforce_caps(&cli).is_ok());
     }
 

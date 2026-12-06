@@ -45,5 +45,5 @@ network.
 | --- | --- | --- |
 | `cannot update the lock file` | `Cargo.toml` version bumped without refreshing `Cargo.lock` | run a plain `cargo build --release`, then `--locked` |
 | exit 64 | usage error | read the message, fix the flags |
-| `--raw runs in closed-loop mode only` | `--raw`/`--fast` with `--rate` | drop `--rate` |
+| `--transport raw runs in closed-loop mode only` | `--transport raw`/`--transport fast` with `--rate` | drop `--rate` |
 | metrics endpoint not reachable | bind failed | the run aborts with the bind error |

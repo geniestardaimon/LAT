@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use clap::FromArgMatches;
+use clap::{FromArgMatches, ValueEnum as _};
 
 use lat::{cli::Cli, engine, form, guard, import, paths, report, threshold, tui};
 
@@ -189,7 +189,8 @@ async fn run() -> Result<ExitCode> {
         .map(|plan| plan.warmup)
         .unwrap_or_default();
     let deadline = checked_deadline(cfg.duration, warmup)?;
-    let interactive = !cli.no_tui && !cli.raw && std::io::stdout().is_terminal();
+    let interactive =
+        !cli.no_tui && cli.transport != lat::cli::Transport::Raw && std::io::stdout().is_terminal();
     let mut interrupted = false;
 
     let summary = if interactive {
@@ -390,6 +391,29 @@ fn child_args(
     if cli.http2 {
         args.push("--http2".to_owned());
     }
+    if cli.transport != lat::cli::Transport::Hyper {
+        args.push("--transport".to_owned());
+        args.push(
+            cli.transport
+                .to_possible_value()
+                .expect("clap exposes the transport names")
+                .get_name()
+                .to_owned(),
+        );
+    }
+    if cli.poisson {
+        args.push("--poisson".to_owned());
+    }
+    if cli.ws {
+        args.push("--ws".to_owned());
+    }
+    if cli.sse {
+        args.push("--sse".to_owned());
+    }
+    if cli.ws_message != "ping" {
+        args.push("--ws-message".to_owned());
+        args.push(cli.ws_message.clone());
+    }
     if cli.insecure {
         args.push("--insecure".to_owned());
     }
@@ -408,6 +432,9 @@ fn child_args(
     }
     if cli.unlimited {
         args.push("--unlimited".to_owned());
+    }
+    if cli.acknowledge_risk {
+        args.push("--acknowledge-risk".to_owned());
     }
     args.push("--shard-index".to_owned());
     args.push(index.to_string());

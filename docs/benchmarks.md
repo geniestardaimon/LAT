@@ -19,7 +19,7 @@ project targets.
 | Test | Result |
 |---|---|
 | Closed loop, `-c 64 -d 10s` | 116,100 to 118,200 req/s, p50 0.52 ms, p99 1.22 to 1.26 ms |
-| Closed loop, `-c 64 -d 10s --raw` | 176,900 to 178,700 req/s, p50 0.34 ms, p99 0.74 to 0.76 ms |
+| Closed loop, `-c 64 -d 10s --transport raw` | 176,900 to 178,700 req/s, p50 0.34 ms, p99 0.74 to 0.76 ms |
 | Open loop, `--rate 5000 --unlimited -d 10s` | 50,000 requests, 4,985 req/s (-0.3%) |
 | Sharded, `--rate 20000 --unlimited --shards 4 -d 10s` | 200,000 requests, 19,971 req/s |
 

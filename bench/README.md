@@ -46,7 +46,7 @@ percentiles stay exact. Timeline rows are merged sample by sample.
 ## Raw mode
 
 ```powershell
-lat http://127.0.0.1:8099/ -c 64 -d 10s --raw --no-tui
+lat http://127.0.0.1:8099/ -c 64 -d 10s --transport raw --no-tui
 ```
 
 The raw transport preformats the request once, keeps a reused read buffer and
@@ -87,7 +87,7 @@ Windows desktop, release build, bundled `echo_server`, loopback, same host:
 | Test | Command | Result |
 |---|---|---|
 | Closed loop | `-c 64 -d 10s` | 116,100 to 118,200 req/s, 0 errors, p50 0.52 ms, p99 1.26 ms |
-| Closed loop raw | `-c 64 -d 10s --raw` | 176,900 to 178,700 req/s, 0 errors, p50 0.34 ms, p99 0.76 ms |
+| Closed loop raw | `-c 64 -d 10s --transport raw` | 176,900 to 178,700 req/s, 0 errors, p50 0.34 ms, p99 0.76 ms |
 | Open loop | `--rate 5000 --unlimited -d 10s` | 50,000 requests, 4,985 req/s (-0.3%), 0 errors |
 | Sharded | `--rate 20000 --unlimited --shards 4 -d 10s` | 200,000 requests, 19,971 req/s, 0 errors |
 | Soak | `--rate 500 -d 1h` on a phone | 1,799,480 requests, 0.03% transport errors, last-five-minute RSS drift 0.34% |

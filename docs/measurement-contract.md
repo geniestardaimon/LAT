@@ -114,7 +114,7 @@ Windows, Linux and macOS with `cargo deny check`.
 - `--junit PATH` writes one testcase per step plus a `thresholds` case; exit code 2 covers both
   global and per-step breaches. `lat compare BASE CURRENT` reads two reports and exits 2 when a
   metric regresses beyond `--tolerance`.
-- `--agents` runs report the merged counters of every agent. WS/SSE and `--raw` runs report
+- `--agents` runs report the merged counters of every agent. WS/SSE and `--transport raw` runs report
   message or request latency in `latency_ms` and leave `ttfb_ms`, `corrected_ms` and `queue_ms`
   empty because no first-byte or scheduling sample exists.
 - Adaptive runs (`--slo`) report the settled rate on stderr; the JSON schema is unchanged.
