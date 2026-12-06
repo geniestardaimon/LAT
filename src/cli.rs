@@ -203,4 +203,33 @@ pub enum Command {
         #[arg(long, default_value_t = 5.0)]
         tolerance: f64,
     },
+    /// Convert a recorded document into a LAT scenario.
+    #[command(subcommand)]
+    Import(ImportSource),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImportSource {
+    /// Import a HAR export.
+    Har {
+        /// HAR file to read.
+        file: PathBuf,
+        /// Write the scenario here instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Turn recorded response statuses into expect blocks.
+        #[arg(long)]
+        with_checks: bool,
+        /// Keep credential-bearing headers (Authorization, Cookie, API keys).
+        #[arg(long)]
+        keep_headers: bool,
+    },
+    /// Import an OpenAPI 3 document.
+    Openapi {
+        /// OpenAPI file to read.
+        file: PathBuf,
+        /// Write the scenario here instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }

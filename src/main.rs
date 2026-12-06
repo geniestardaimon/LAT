@@ -8,7 +8,7 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use clap::FromArgMatches;
 
-use lat::{cli::Cli, engine, form, guard, report, threshold, tui};
+use lat::{cli::Cli, engine, form, guard, import, paths, report, threshold, tui};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -82,6 +82,38 @@ async fn run() -> Result<ExitCode> {
                 } else {
                     ExitCode::SUCCESS
                 });
+            }
+            lat::cli::Command::Import(source) => {
+                let (file, out, options, kind) = match source {
+                    lat::cli::ImportSource::Har {
+                        file,
+                        out,
+                        with_checks,
+                        keep_headers,
+                    } => {
+                        let options = import::Options {
+                            with_checks,
+                            keep_headers,
+                        };
+                        (file, out, options, "har")
+                    }
+                    lat::cli::ImportSource::Openapi { file, out } => {
+                        (file, out, import::Options::default(), "openapi")
+                    }
+                };
+                let bytes = import::read_document(&file)?;
+                let scenario = match kind {
+                    "har" => import::from_har(&bytes, &options)?,
+                    _ => import::from_openapi(&bytes, &options)?,
+                };
+                match out {
+                    Some(path) => {
+                        paths::write_private(&path, scenario.as_bytes())?;
+                        println!("wrote {}", path.display());
+                    }
+                    None => println!("{scenario}"),
+                }
+                return Ok(ExitCode::SUCCESS);
             }
         }
     }

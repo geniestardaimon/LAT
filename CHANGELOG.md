@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 - 2026-12-06
+
+- `lat import har FILE [--out PATH] [--with-checks] [--keep-headers]` turns a recorded HAR
+  session into a scenario: methods, paths with query strings, headers and bodies are kept,
+  identical requests merge into weighted steps, credential headers are dropped by default
+  and `--with-checks` replays the recorded status as an expectation.
+- `lat import openapi FILE [--out PATH]` turns an OpenAPI 3 document into a scenario, filling
+  path parameters from examples and using recorded JSON request bodies.
+- Both importers cap the input at 32 MiB and the scenario at 1,000 steps.
+
 ## 1.1.9 - 2026-12-06
 
 - Scenario steps accept a `capture` map that stores response values as `${name}` variables:

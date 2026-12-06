@@ -116,6 +116,10 @@ lat http://127.0.0.1:8080/ --rate 200 -d 1m --json after.json --baseline before.
 # regression gate between two saved reports (exit 2 on a regression)
 lat compare before.json after.json --tolerance 5
 
+# turn a recorded HAR or an OpenAPI document into a scenario
+lat import har session.har --out catalog.json
+lat import openapi openapi.json --out api.json
+
 # CI evidence with response checks: exit 2 on a check failure
 lat http://127.0.0.1:8080/ --scenario catalog.json --fail-on check-failure-rate=0% \
   --json run.json --junit junit.xml

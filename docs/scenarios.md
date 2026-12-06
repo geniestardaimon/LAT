@@ -81,6 +81,28 @@ lat https://staging.example.com/ --scenario catalog.json --fail-on check-failure
 `--junit PATH` writes a JUnit XML report (one test case per step plus a `thresholds` case) so
 CI systems can render the result without parsing JSON.
 
+## Importing a scenario
+
+Recorded traffic and API descriptions can be turned into a scenario instead of written by
+hand:
+
+```powershell
+lat import har session.har --out catalog.json
+lat import openapi openapi.json --out api.json
+```
+
+- `lat import har FILE` reads the HAR `log.entries` array, keeps the request method, path
+  (with query), headers and body, merges identical requests into one step with a `weight`,
+  and drops credential headers (`Authorization`, `Cookie`, `Proxy-Authorization`,
+  `X-Api-Key`, `X-Auth-Token`) unless `--keep-headers` is passed.
+- `--with-checks` adds an `expect` block from each recorded response status, so replayed
+  requests fail when the API changes shape.
+- `lat import openapi FILE` walks `paths`, keeps the standard HTTP methods, fills
+  `{parameter}` placeholders from `example` or `schema.example` (falling back to `1`), and
+  uses the first `application/json` example as the request body.
+- Both importers write to stdout without `--out`, cap the document at 32 MiB and the
+  scenario at 1,000 steps, and write the output file with private permissions.
+
 ## Variable capture
 
 A step can lift values out of a response and reuse them in later steps:
