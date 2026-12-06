@@ -156,7 +156,6 @@ pub struct WindowStats {
     pub errors: u64,
     pub latency_us: Histogram<u64>,
     pub corrected_us: Histogram<u64>,
-    pub queue_us: Histogram<u64>,
 }
 
 impl Default for WindowStats {
@@ -173,15 +172,13 @@ impl WindowStats {
             errors: 0,
             latency_us: new_hist(),
             corrected_us: new_hist(),
-            queue_us: new_hist(),
         }
     }
 
-    pub fn record_success(&mut self, latency: Duration, corrected: Duration, queue: Duration) {
+    pub fn record_success(&mut self, latency: Duration, corrected: Duration, _queue: Duration) {
         self.completed += 1;
         self.latency_us.record(to_micros(latency)).ok();
         self.corrected_us.record(to_micros(corrected)).ok();
-        self.queue_us.record(to_micros(queue)).ok();
     }
 
     pub fn record_failure(&mut self) {
@@ -193,7 +190,6 @@ impl WindowStats {
         self.errors += other.errors;
         let _ = self.latency_us.add(&other.latency_us);
         let _ = self.corrected_us.add(&other.corrected_us);
-        let _ = self.queue_us.add(&other.queue_us);
     }
 
     pub fn reset(&mut self) {
@@ -202,7 +198,6 @@ impl WindowStats {
         self.errors = 0;
         self.latency_us.reset();
         self.corrected_us.reset();
-        self.queue_us.reset();
     }
 }
 

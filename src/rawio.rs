@@ -78,7 +78,7 @@ pub fn build(cfg: &Config) -> Result<Endpoint> {
 
 pub async fn worker(endpoint: Arc<Endpoint>, timeout: Duration, end: Instant) -> WorkerStats {
     let mut stats = WorkerStats::new();
-    let mut buffer: Vec<u8> = Vec::with_capacity(64 * 1024);
+    let mut buffer: bytes::BytesMut = bytes::BytesMut::with_capacity(64 * 1024);
     let mut stream: Option<TcpStream> = None;
 
     while Instant::now() < end {
@@ -158,7 +158,7 @@ struct Done {
 async fn roundtrip(
     stream: &mut TcpStream,
     request: &[u8],
-    buffer: &mut Vec<u8>,
+    buffer: &mut bytes::BytesMut,
     head_only: bool,
 ) -> Result<Done> {
     stream
@@ -166,7 +166,6 @@ async fn roundtrip(
         .await
         .context("could not send the request")?;
     buffer.clear();
-    let mut chunk = [0u8; 16 * 1024];
     let mut parsed: Option<Head> = None;
     loop {
         if parsed.is_none() {
@@ -194,7 +193,7 @@ async fn roundtrip(
             bail!("the response exceeds 8 MiB");
         }
         let read = stream
-            .read(&mut chunk)
+            .read_buf(buffer)
             .await
             .context("could not read the response")?;
         if read == 0 {
@@ -209,7 +208,6 @@ async fn roundtrip(
             }
             bail!("the connection closed before the response finished");
         }
-        buffer.extend_from_slice(&chunk[..read]);
     }
 }
 

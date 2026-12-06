@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.0 - 2026-12-06
+
+- Rewrite `scripts/bench.ps1` as an interleaved A/B harness: fresh server per side,
+  5 s warmup, 5 rounds of 30 s, median and IQR for rate, p50, p99 and client CPU.
+- Precompute the request headers and the Authorization header once per run instead
+  of rebuilding them for every request.
+- Remove the `queue_us` window histogram that was recorded but never read.
+- Read raw-mode responses straight into a reusable buffer, dropping the per-read
+  stack copy.
+- Cancel raw, WebSocket and SSE workers on abort through the shared task group.
+- Pick weighted scenario steps with cumulative bounds and a binary search.
+- Add an optional `mimalloc` allocator behind the `mimalloc` Cargo feature.
+
 ## 2.1.2 - 2026-12-06
 
 - Precompute the scenario base URL and send the static body as bytes, so a run

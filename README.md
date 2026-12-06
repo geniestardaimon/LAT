@@ -93,6 +93,7 @@ that is a problem.
 ```powershell
 cargo build --release
 cargo install --path . --locked   # installs lat into %USERPROFILE%\.cargo\bin
+cargo build --release --features mimalloc   # optional system allocator
 ```
 
 ## Usage

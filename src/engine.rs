@@ -392,6 +392,8 @@ pub struct Config {
     pub uri: hyper::Uri,
     pub method: Method,
     pub headers: Vec<(String, String)>,
+    pub base_headers: HeaderMap,
+    pub auth_value: Option<HeaderValue>,
     pub body: Bytes,
     pub timeout: Duration,
     pub duration: Duration,
@@ -426,6 +428,14 @@ impl Config {
         let method = Method::from_bytes(cli.method.as_bytes())
             .with_context(|| format!("invalid HTTP method '{}'", cli.method))?;
         let headers = parse_headers(&cli.headers)?;
+        let mut base_headers = HeaderMap::new();
+        for (name, value) in &headers {
+            let parsed = hyper::header::HeaderName::from_bytes(name.as_bytes())
+                .with_context(|| format!("invalid header name '{name}'"))?;
+            let parsed_value = HeaderValue::from_str(value)
+                .with_context(|| format!("invalid header value for '{name}'"))?;
+            base_headers.insert(parsed, parsed_value);
+        }
         let mode = match cli.rate {
             Some(rate) => Mode::Open {
                 rate,
@@ -436,6 +446,12 @@ impl Config {
             },
         };
         let auth = build_auth(cli, &headers)?;
+        let auth_value = match &auth {
+            Some(value) => {
+                Some(HeaderValue::from_str(value).context("invalid authorization header")?)
+            }
+            None => None,
+        };
         let proxy = cli.proxy.as_deref().map(parse_proxy).transpose()?;
         let has_cookie_header = headers
             .iter()
@@ -460,6 +476,8 @@ impl Config {
             uri,
             method,
             headers,
+            base_headers,
+            auth_value,
             body: Bytes::from(cli.body.clone().unwrap_or_default()),
             timeout: Duration::from_secs(cli.timeout.max(1)),
             duration,
@@ -779,36 +797,46 @@ fn make_request(
         }
         None => (cfg.method.clone(), String::new(), cfg.body.clone()),
     };
-    let mut builder = if step.is_some() {
+    let mut request = if step.is_some() {
         Request::builder().method(method).uri(uri.as_str())
     } else {
         Request::builder().method(method).uri(cfg.uri.clone())
-    };
-    for (name, value) in &cfg.headers {
-        builder = builder.header(name.as_str(), value.as_str());
+    }
+    .body(Full::new(body))
+    .context("rendered request is not valid")?;
+
+    // The base header map is parsed once when the config is built; cloning it
+    // is cheaper than re-parsing every name and value on each request.
+    if !cfg.base_headers.is_empty() {
+        *request.headers_mut() = cfg.base_headers.clone();
     }
     if let Some(step) = step {
         for (name, value) in &step.headers {
-            builder = builder.header(name.as_str(), scenario::render_with(value, row, vars));
+            let parsed = hyper::header::HeaderName::from_bytes(name.as_bytes())
+                .with_context(|| format!("invalid header name '{name}'"))?;
+            let rendered = scenario::render_with(value, row, vars);
+            let parsed_value = HeaderValue::from_str(&rendered)
+                .with_context(|| format!("invalid header value for '{name}'"))?;
+            request.headers_mut().insert(parsed, parsed_value);
         }
     }
-    if let Some(auth) = &cfg.auth {
-        builder = builder.header(AUTHORIZATION, auth);
+    if let Some(auth) = &cfg.auth_value {
+        request.headers_mut().insert(AUTHORIZATION, auth.clone());
     }
     if let Some(jar) = &cfg.cookies {
         let rendered = if step.is_some() {
-            uri.as_str().to_owned()
+            uri.as_str()
         } else {
-            cfg.uri.to_string()
+            &cfg.uri.to_string()
         };
-        let cookie_uri = cookie_context(&cfg.uri, &rendered);
+        let cookie_uri = cookie_context(&cfg.uri, rendered);
         if let Some(cookie) = jar.request_header(&cookie_uri) {
-            builder = builder.header(COOKIE, cookie);
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                request.headers_mut().insert(COOKIE, value);
+            }
         }
     }
-    builder
-        .body(Full::new(body))
-        .context("rendered request is not valid")
+    Ok(request)
 }
 
 enum Outcome {
@@ -1439,11 +1467,16 @@ async fn run_raw(
         Mode::Closed { concurrency } => concurrency.max(1),
         Mode::Open { .. } => bail!("--raw runs in closed-loop mode only; drop --rate"),
     };
-    let handles: Vec<_> = (0..workers)
-        .map(|_| tokio::spawn(crate::rawio::worker(endpoint.clone(), cfg.timeout, end)))
-        .collect();
+    let mut group = TaskGroup::new();
+    for _ in 0..workers {
+        group.push(tokio::spawn(crate::rawio::worker(
+            endpoint.clone(),
+            cfg.timeout,
+            end,
+        )));
+    }
     let mut stats = WorkerStats::new();
-    for handle in handles {
+    for handle in group.take() {
         stats.merge(handle.await.context("a raw worker panicked")?);
     }
     let elapsed = Instant::now().saturating_duration_since(started);
@@ -1479,18 +1512,17 @@ async fn run_ws(
     };
     let url = cfg.uri.to_string();
     let payload = Arc::new(cfg.ws_message.clone());
-    let handles: Vec<_> = (0..workers)
-        .map(|_| {
-            tokio::spawn(crate::wsio::worker(
-                url.clone(),
-                payload.clone(),
-                cfg.timeout,
-                end,
-            ))
-        })
-        .collect();
+    let mut group = TaskGroup::new();
+    for _ in 0..workers {
+        group.push(tokio::spawn(crate::wsio::worker(
+            url.clone(),
+            payload.clone(),
+            cfg.timeout,
+            end,
+        )));
+    }
     let mut stats = WorkerStats::new();
-    for handle in handles {
+    for handle in group.take() {
         stats.merge(handle.await.context("a websocket worker panicked")?);
     }
     let elapsed = Instant::now().saturating_duration_since(started);
@@ -1525,11 +1557,12 @@ async fn run_sse(
         Mode::Closed { concurrency } => concurrency.max(1),
         Mode::Open { .. } => bail!("--sse runs in closed-loop mode only; drop --rate"),
     };
-    let handles: Vec<_> = (0..workers)
-        .map(|_| tokio::spawn(sse_worker(client.clone(), cfg.clone(), end)))
-        .collect();
+    let mut group = TaskGroup::new();
+    for _ in 0..workers {
+        group.push(tokio::spawn(sse_worker(client.clone(), cfg.clone(), end)));
+    }
     let mut stats = WorkerStats::new();
-    for handle in handles {
+    for handle in group.take() {
         stats.merge(handle.await.context("an sse worker panicked")?);
     }
     let elapsed = Instant::now().saturating_duration_since(started);

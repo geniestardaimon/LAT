@@ -87,7 +87,8 @@ pub struct Plan {
     pub warmup: Duration,
     /// Parsed once at load time so the hot path never re-parses the target.
     pub base: url::Url,
-    total_weight: u64,
+    /// Running sum of the step weights, so picking a step is a binary search.
+    cumulative: Vec<u64>,
 }
 
 impl Plan {
@@ -166,10 +167,14 @@ impl Plan {
                 captures,
             });
         }
-        let total_weight: u64 = steps
-            .iter()
-            .try_fold(0u64, |sum, step| sum.checked_add(u64::from(step.weight)))
-            .context("scenario weights overflow")?;
+        let mut cumulative = Vec::with_capacity(steps.len());
+        let mut running = 0u64;
+        for step in &steps {
+            running = running
+                .checked_add(u64::from(step.weight))
+                .context("scenario weights overflow")?;
+            cumulative.push(running);
+        }
 
         let data = match file.data {
             Some(relative) => {
@@ -230,7 +235,7 @@ impl Plan {
             ramp,
             warmup,
             base: target.url.clone(),
-            total_weight,
+            cumulative,
         })
     }
 
@@ -240,14 +245,9 @@ impl Plan {
         x ^= x >> 7;
         x ^= x << 17;
         *rng = x;
-        let mut point = (x >> 33) % self.total_weight;
-        for (index, step) in self.steps.iter().enumerate() {
-            if point < u64::from(step.weight) {
-                return index;
-            }
-            point -= u64::from(step.weight);
-        }
-        self.steps.len() - 1
+        let total = *self.cumulative.last().unwrap_or(&1);
+        let point = (x >> 33) % total;
+        self.cumulative.partition_point(|bound| *bound <= point)
     }
 
     pub fn row(&self, index: usize) -> Option<&BTreeMap<String, String>> {

@@ -1,6 +1,6 @@
 [package]
 name = "lat"
-version = "2.1.2"
+version = "2.2.0"
 edition = "2021"
 rust-version = "1.80"
 description = "LAT - Load Analysis Tool: authorized load analysis"
@@ -11,7 +11,12 @@ readme = "README.md"
 keywords = ["load-testing", "http", "benchmark", "cli", "tui"]
 categories = ["command-line-utilities", "development-tools::testing"]
 
+[features]
+default = []
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
+mimalloc = { version = "0.1", optional = true }
 anyhow = "1"
 async-channel = "2"
 base64 = "0.22"

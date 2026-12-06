@@ -203,6 +203,8 @@ mod tests {
             uri: "http://127.0.0.1:1/".parse().unwrap(),
             method: hyper::Method::GET,
             headers: Vec::new(),
+            base_headers: hyper::HeaderMap::new(),
+            auth_value: None,
             body: bytes::Bytes::new(),
             timeout: Duration::from_secs(1),
             duration: Duration::from_secs(5),

@@ -123,6 +123,8 @@ fn config(addr: SocketAddr, mode: Mode) -> Config {
         uri: format!("http://{addr}/").parse().unwrap(),
         method: hyper::Method::GET,
         headers: Vec::new(),
+        base_headers: hyper::HeaderMap::new(),
+        auth_value: None,
         body: Bytes::new(),
         timeout: Duration::from_secs(2),
         duration: Duration::from_millis(400),
@@ -234,6 +236,10 @@ async fn method_headers_and_body_are_sent() {
     cfg.uri = format!("http://{addr}/echo").parse().unwrap();
     cfg.method = hyper::Method::POST;
     cfg.headers = vec![("x-lat".to_owned(), "yes".to_owned())];
+    cfg.base_headers.insert(
+        hyper::header::HeaderName::from_static("x-lat"),
+        hyper::header::HeaderValue::from_static("yes"),
+    );
     cfg.body = Bytes::from_static(b"ping");
     let deadline = Instant::now() + Duration::from_millis(300);
 
@@ -254,6 +260,7 @@ async fn bearer_auth_is_sent_on_every_request() {
     let mut cfg = config(addr, Mode::Closed { concurrency: 2 });
     cfg.uri = format!("http://{addr}/auth").parse().unwrap();
     cfg.auth = Some("Bearer secret".to_owned());
+    cfg.auth_value = Some(hyper::header::HeaderValue::from_static("Bearer secret"));
     cfg.duration = Duration::from_millis(250);
     let deadline = Instant::now() + Duration::from_millis(250);
 
