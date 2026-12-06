@@ -1473,29 +1473,42 @@ async fn run_fast(
     };
     let workers = match cfg.mode {
         Mode::Closed { concurrency } => concurrency.max(1),
-        Mode::Open { .. } => 0,
+        Mode::Open { .. } => bail!("--fast runs in closed-loop mode only; drop --rate"),
     };
-    let mut handles = Vec::new();
+    let mut group = TaskGroup::new();
     for _ in 0..workers {
-        handles.push(tokio::spawn(crate::rawio::worker_fast(
+        group.push(tokio::spawn(crate::rawio::worker_fast(
             endpoint.clone(),
             cfg.timeout,
             end,
         )));
     }
-    let mut merged = WorkerStats::new();
-    for handle in handles {
-        let stats = handle.await.context("a fast worker panicked")?;
-        merged.merge_ref(&stats);
+    finish_transport(started, progress.as_ref(), group, "fast").await
+}
+
+/// Shared teardown for the single-transport modes: join the workers, merge
+/// their counters, summarize, publish and return a timeline-free RunData.
+async fn finish_transport(
+    started: Instant,
+    progress: Option<&watch::Sender<Summary>>,
+    mut group: TaskGroup<WorkerStats>,
+    kind: &str,
+) -> Result<RunData> {
+    let mut stats = WorkerStats::new();
+    for handle in group.take() {
+        let partial = handle
+            .await
+            .with_context(|| format!("a {kind} worker panicked"))?;
+        stats.merge(partial);
     }
     let elapsed = Instant::now().saturating_duration_since(started);
-    let summary = summarize(merged.clone(), elapsed, 0);
-    if let Some(tx) = &progress {
+    let summary = summarize(stats.clone(), elapsed, 0);
+    if let Some(tx) = progress {
         let _ = tx.send(summary.clone());
     }
     Ok(RunData {
         summary,
-        stats: merged,
+        stats,
         steps: Vec::new(),
         timeline: Vec::new(),
     })
@@ -1528,21 +1541,7 @@ async fn run_raw(
             end,
         )));
     }
-    let mut stats = WorkerStats::new();
-    for handle in group.take() {
-        stats.merge(handle.await.context("a raw worker panicked")?);
-    }
-    let elapsed = Instant::now().saturating_duration_since(started);
-    let summary = summarize(stats.clone(), elapsed, 0);
-    if let Some(tx) = &progress {
-        let _ = tx.send(summary.clone());
-    }
-    Ok(RunData {
-        summary,
-        stats,
-        steps: Vec::new(),
-        timeline: Vec::new(),
-    })
+    finish_transport(started, progress.as_ref(), group, "raw").await
 }
 
 async fn run_ws(
@@ -1574,21 +1573,7 @@ async fn run_ws(
             end,
         )));
     }
-    let mut stats = WorkerStats::new();
-    for handle in group.take() {
-        stats.merge(handle.await.context("a websocket worker panicked")?);
-    }
-    let elapsed = Instant::now().saturating_duration_since(started);
-    let summary = summarize(stats.clone(), elapsed, 0);
-    if let Some(tx) = &progress {
-        let _ = tx.send(summary.clone());
-    }
-    Ok(RunData {
-        summary,
-        stats,
-        steps: Vec::new(),
-        timeline: Vec::new(),
-    })
+    finish_transport(started, progress.as_ref(), group, "ws").await
 }
 
 async fn run_sse(
@@ -1614,21 +1599,7 @@ async fn run_sse(
     for _ in 0..workers {
         group.push(tokio::spawn(sse_worker(client.clone(), cfg.clone(), end)));
     }
-    let mut stats = WorkerStats::new();
-    for handle in group.take() {
-        stats.merge(handle.await.context("an sse worker panicked")?);
-    }
-    let elapsed = Instant::now().saturating_duration_since(started);
-    let summary = summarize(stats.clone(), elapsed, 0);
-    if let Some(tx) = &progress {
-        let _ = tx.send(summary.clone());
-    }
-    Ok(RunData {
-        summary,
-        stats,
-        steps: Vec::new(),
-        timeline: Vec::new(),
-    })
+    finish_transport(started, progress.as_ref(), group, "sse").await
 }
 
 async fn sse_worker(client: HttpClient, cfg: Arc<Config>, end: Instant) -> WorkerStats {
