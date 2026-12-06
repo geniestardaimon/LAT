@@ -7,11 +7,11 @@ use url::Url;
 
 use crate::cli::Cli;
 
-pub const MAX_RATE: u64 = 1_000;
-pub const MAX_CONCURRENCY: usize = 50;
-pub const MAX_WORKERS: usize = 256;
-pub const MAX_DURATION: Duration = Duration::from_secs(600);
-pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
+pub use crate::limits::MAX_CONCURRENCY;
+pub use crate::limits::MAX_DURATION;
+pub use crate::limits::MAX_RATE;
+pub use crate::limits::MAX_TIMEOUT;
+pub use crate::limits::MAX_WORKERS;
 
 #[derive(Debug, Clone)]
 pub struct Target {

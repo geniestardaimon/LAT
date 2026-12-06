@@ -22,14 +22,14 @@ use crate::engine::{self, Config};
 use crate::guard;
 use crate::metrics::{Summary, WorkerStats};
 
-/// Upper bound for one protocol line, in bytes.
-const MAX_LINE_BYTES: u64 = 1024 * 1024;
 /// How long the master waits for an agent to accept and answer a job.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+use crate::limits::HANDSHAKE_TIMEOUT;
 /// Connections the agent serves at the same time.
-const MAX_CONNECTIONS: usize = 16;
+use crate::limits::MAX_CONNECTIONS;
 /// Jobs the agent runs at the same time.
-const MAX_JOBS: usize = 4;
+use crate::limits::MAX_JOBS;
+/// Upper bound for one protocol line, in bytes.
+use crate::limits::MAX_LINE_BYTES;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {

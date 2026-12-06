@@ -10,7 +10,7 @@ use crate::metrics::Summary;
 
 const SENSITIVE_HEADERS: [&str; 4] = ["authorization", "cookie", "set-cookie", "x-api-key"];
 /// Newest archives kept on disk; older ones are pruned when a run is archived.
-const MAX_ARCHIVES: usize = 50;
+use crate::limits::MAX_ARCHIVES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]

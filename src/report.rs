@@ -687,7 +687,7 @@ fn runs_log_path() -> PathBuf {
 }
 
 /// Rotated once the log passes this size so it cannot grow without bound.
-const MAX_LOG_BYTES: u64 = 1024 * 1024;
+use crate::limits::MAX_LOG_BYTES;
 
 fn append_run(line: &str) -> Result<()> {
     let path = runs_log_path();

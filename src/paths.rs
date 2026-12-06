@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 
 /// Upper bound for every local state file LAT reads (config, profiles, runs,
 /// shard reports, baselines). Keeps a huge local file from exhausting memory.
-pub const MAX_STATE_BYTES: u64 = 16 * 1024 * 1024;
+pub use crate::limits::MAX_STATE_BYTES;
 
 pub fn home_dir() -> PathBuf {
     std::env::var_os("USERPROFILE")

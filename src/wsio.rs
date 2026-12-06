@@ -7,9 +7,9 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::metrics::WorkerStats;
 
+use crate::limits::MAX_FRAME_BYTES;
 /// Cap on a single message and frame accepted from the server.
-const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
-const MAX_FRAME_BYTES: usize = 256 * 1024;
+use crate::limits::MAX_MESSAGE_BYTES;
 
 /// One WebSocket worker: connects once, then measures the round trip of every
 /// message it sends until the run ends. Ping and pong frames are skipped.

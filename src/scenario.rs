@@ -10,8 +10,8 @@ use url::Url;
 use crate::cli::Cli;
 use crate::guard::{Target, MAX_CONCURRENCY, MAX_DURATION, MAX_RATE};
 
-const MAX_FEED_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_FEED_ROWS: usize = 100_000;
+use crate::limits::MAX_FEED_BYTES;
+use crate::limits::MAX_FEED_ROWS;
 
 #[derive(Debug, Clone)]
 pub struct Stage {
@@ -20,7 +20,7 @@ pub struct Stage {
 }
 
 /// Maximum number of ramp stages a scenario may declare.
-const MAX_RAMP_STAGES: usize = 1_000;
+use crate::limits::MAX_RAMP_STAGES;
 
 #[derive(Debug, Clone)]
 pub struct Ramp {

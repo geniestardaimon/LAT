@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{bail, Result};
 use hdrhistogram::Histogram;
@@ -9,7 +9,7 @@ use crate::engine::SharedStats;
 use crate::metrics::new_hist;
 use crate::threshold::{Check, Metric};
 
-const ADJUST_PERIOD: Duration = Duration::from_secs(1);
+use crate::limits::ADJUST_PERIOD;
 
 /// An SLO that the adaptive controller steers towards.
 #[derive(Debug, Clone)]
@@ -188,6 +188,7 @@ pub async fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn slo(spec: &str) -> Slo {
         parse(spec, None, None).unwrap()

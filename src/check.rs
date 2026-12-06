@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
 /// How much of a response body is kept for validation.
-pub const CHECK_BODY_LIMIT: usize = 1024 * 1024;
+pub use crate::limits::CHECK_BODY_LIMIT;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Expect {

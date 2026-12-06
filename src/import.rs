@@ -8,12 +8,12 @@ use std::path::Path;
 use crate::paths;
 
 /// Maximum size of an imported document.
-const MAX_IMPORT_BYTES: u64 = 32 * 1024 * 1024;
-/// Maximum number of steps a single import may produce.
-const MAX_IMPORT_STEPS: usize = 1_000;
+use crate::limits::MAX_IMPORT_BYTES;
 /// Entries read from a document before deduplication, so a huge file cannot be
 /// materialised in memory first.
-const MAX_IMPORT_ENTRIES: usize = 10_000;
+use crate::limits::MAX_IMPORT_ENTRIES;
+/// Maximum number of steps a single import may produce.
+use crate::limits::MAX_IMPORT_STEPS;
 
 /// Headers never copied out of an imported document unless explicitly kept.
 const SECRET_HEADERS: &[&str] = &[

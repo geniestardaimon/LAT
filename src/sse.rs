@@ -1,5 +1,5 @@
 /// Largest single line the parser keeps buffered before discarding it.
-const MAX_LINE_BYTES: usize = 1024 * 1024;
+const MAX_LINE_BYTES: usize = crate::limits::MAX_LINE_BYTES as usize;
 
 /// Incremental parser for a Server-Sent Events stream.
 ///

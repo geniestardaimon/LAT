@@ -16,8 +16,8 @@ use tokio::net::TcpStream;
 use crate::engine::Config;
 use crate::metrics::WorkerStats;
 
-const MAX_HEAD_BYTES: usize = 64 * 1024;
-const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+use crate::limits::MAX_HEAD_BYTES;
+use crate::limits::MAX_RESPONSE_BYTES;
 
 pub struct Endpoint {
     pub addr: SocketAddr,
