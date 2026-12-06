@@ -1,6 +1,6 @@
 [package]
 name = "lat"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2021"
 rust-version = "1.80"
 description = "LAT - Load Analysis Tool: authorized load analysis"
@@ -49,5 +49,6 @@ axum = { version = "0.8", features = ["http2", "ws"] }
 proptest = "1"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
+strip = "symbols"

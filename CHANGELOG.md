@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.0 - 2026-12-06
+
+- Build the release profile with fat LTO and stripped symbols on top of the
+  existing single codegen unit.
+- Document the profile-guided optimisation and `target-cpu=native` runbooks in
+  `docs/release.md`, including why the default build stays portable.
+
 ## 2.3.0 - 2026-12-06
 
 - Add `--fast`: the hand-written HTTP/1.1 keep-alive transport with full

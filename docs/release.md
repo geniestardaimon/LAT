@@ -18,3 +18,21 @@
 The publish job only runs on tags; `workflow_dispatch` builds artifacts without publishing.
 Tags and `main` are protected by rulesets, so moving a tag after a failed run needs an admin
 bypass and a re-run.
+## Build tuning
+
+The release profile enables fat LTO, a single codegen unit and symbol
+stripping. These are portable defaults; do not add machine-specific flags to
+`Cargo.toml`.
+
+Two opt-in exercises are worth running before a performance release:
+
+- **Profile-guided optimisation.** Build with `-Cprofile-generate`, run the
+  benchmark harness (`scripts/bench.ps1`), then rebuild with
+  `-Cprofile-use` and compare medians with the same protocol.
+- **Native tuning.** `RUSTFLAGS="-C target-cpu=native"` improves local
+  numbers, but the shipped archives must stay portable, so never bake it into
+  the workflow.
+
+Both are measurements, not guarantees: keep a change only when the interleaved
+A/B median improves and p99 does not regress.
+
