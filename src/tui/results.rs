@@ -175,6 +175,7 @@ mod tests {
             prometheus_token: None,
             raw: false,
             poisson: false,
+            slo: None,
         };
         let backend = TestBackend::new(110, 34);
         let mut terminal = Terminal::new(backend).unwrap();

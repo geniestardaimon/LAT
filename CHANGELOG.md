@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0 - 2026-12-06
+
+- `--slo METRIC=LIMIT` turns an open-loop run adaptive: a controller re-tunes the offered
+  rate every second, adding 10% while the metric sits under 85% of the limit and cutting 15%
+  when it is exceeded. `--rate-min`/`--rate-max` bound the search, and the settled and peak
+  rates are reported when the run ends.
+- Adaptive mode supports `p50`, `p90`, `p99`, `p99.9` and `error-rate`; it requires
+  `-r/--rate`, rejects `--raw`, and owns pacing so scenario ramps do not apply.
+- The controller measures each interval from cumulative counters (histogram subtraction),
+  so a sampler tick cannot hide a window; README documents the workflow.
+
 ## 1.2.1 - 2026-12-06
 
 - `--poisson` draws open-loop arrivals from an exponential distribution around the target

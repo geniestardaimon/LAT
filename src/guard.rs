@@ -76,6 +76,22 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if cli.poisson && cli.rate.is_none() {
         bail!("--poisson requires -r/--rate (closed-loop runs have no scheduled arrivals)");
     }
+    if cli.slo.is_some() {
+        if cli.rate.is_none() {
+            bail!("--slo requires -r/--rate as the starting point");
+        }
+        if cli.raw {
+            bail!("--slo cannot be combined with --raw");
+        }
+        if cli.rate_min.is_some_and(|min| min <= 0.0) {
+            bail!("--rate-min must be greater than zero");
+        }
+        if let (Some(min), Some(max)) = (cli.rate_min, cli.rate_max) {
+            if max <= min {
+                bail!("--rate-max must be greater than --rate-min");
+            }
+        }
+    }
     if cli.shards == 0 {
         bail!("--shards must be at least 1");
     }

@@ -193,6 +193,9 @@ impl FormData {
             basic: non_empty(&self.basic),
             raw: false,
             poisson: false,
+            slo: None,
+            rate_min: None,
+            rate_max: None,
             command: None,
         })
     }

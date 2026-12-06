@@ -14,6 +14,7 @@ pub mod rawio;
 pub mod report;
 pub mod scenario;
 pub mod shard;
+pub mod slo;
 pub mod threshold;
 pub mod timefmt;
 pub mod tui;

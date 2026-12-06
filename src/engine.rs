@@ -408,6 +408,7 @@ pub struct Config {
     pub prometheus_token: Option<String>,
     pub raw: bool,
     pub poisson: bool,
+    pub slo: Option<crate::slo::Slo>,
 }
 
 impl Config {
@@ -479,6 +480,11 @@ impl Config {
             }),
             raw: cli.raw,
             poisson: cli.poisson && cli.rate.is_some(),
+            slo: cli
+                .slo
+                .as_deref()
+                .map(|spec| crate::slo::parse(spec, cli.rate_min, cli.rate_max))
+                .transpose()?,
         })
     }
 
@@ -1231,7 +1237,21 @@ pub async fn run_data(
                 ))
             })
             .collect(),
-        Mode::Open { .. } => {
+        Mode::Open { rate, .. } => {
+            let adaptive_rate = cfg
+                .slo
+                .as_ref()
+                .map(|_| Arc::new(AtomicU64::new((rate as f64 * 1000.0).round() as u64)));
+            let controller = match (&cfg.slo, &adaptive_rate) {
+                (Some(slo), Some(handle)) => Some(tokio::spawn(crate::slo::control(
+                    slo.clone(),
+                    handle.clone(),
+                    workers.clone(),
+                    measure_start,
+                    end,
+                ))),
+                _ => None,
+            };
             let (tx, rx) = async_channel::bounded::<Instant>(20_000);
             let handles = workers
                 .iter()
@@ -1253,8 +1273,12 @@ pub async fn run_data(
                 measure_start,
                 end,
                 dropped.clone(),
+                adaptive_rate,
             )
             .await;
+            if let Some(task) = controller {
+                let _ = task.await;
+            }
             handles
         }
     };
@@ -1428,11 +1452,40 @@ async fn feed_open_loop(
     measure_start: Instant,
     end: Instant,
     dropped: Arc<AtomicU64>,
+    adaptive: Option<Arc<AtomicU64>>,
 ) {
     let base_rate = match cfg.mode {
         Mode::Open { rate, .. } => rate,
         Mode::Closed { .. } => return,
     };
+    if let Some(rate) = adaptive {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut at = started;
+        loop {
+            if at >= end {
+                break;
+            }
+            let per_second = (rate.load(Ordering::Relaxed) as f64 / 1000.0).max(1.0);
+            let mean = 1.0 / per_second;
+            let gap = if cfg.poisson {
+                poisson_gap(mean, &mut state)
+            } else {
+                Duration::from_secs_f64(mean)
+            };
+            at += gap;
+            if at >= end {
+                break;
+            }
+            let now = Instant::now();
+            if now < at {
+                tokio::time::sleep(at - now).await;
+            }
+            if tx.try_send(at).is_err() {
+                dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        return;
+    }
     let ramp = cfg.plan.as_ref().and_then(|plan| plan.ramp.clone());
 
     let mut segments: Vec<(Instant, Instant, u64)> = Vec::new();

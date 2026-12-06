@@ -120,6 +120,7 @@ fn config(addr: SocketAddr, mode: Mode) -> Config {
         prometheus_token: None,
         raw: false,
         poisson: false,
+        slo: None,
     }
 }
 

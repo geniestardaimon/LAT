@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 const SIGFIG: u8 = 3;
 
-fn new_hist() -> Histogram<u64> {
+pub(crate) fn new_hist() -> Histogram<u64> {
     Histogram::new(SIGFIG).expect("valid histogram configuration")
 }
 

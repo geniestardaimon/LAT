@@ -169,6 +169,20 @@ outputs, limits). Unknown keys are ignored and `_comment` is free text.
 - The addresses used by the guard for the local/public decision are pinned for the run. If the
   hostname resolves to nothing at startup, the connector falls back to the system resolver.
 
+## Adaptive rate
+
+```bash
+lat https://api.example.com/search --rate 200 --slo p99=50ms --rate-max 5000 -d 2m
+```
+
+The run starts at 200 rps and the controller finds the highest rate that keeps p99 under
+50 ms: it raises the rate 10% every second while the metric stays below 85% of the limit
+and cuts it 15% when the limit is exceeded. `--rate-min`/`--rate-max` bound the search
+(defaults 10 and 1,000,000 rps). Supported metrics are `p50`, `p90`, `p99`, `p99.9` and
+`error-rate`. The final rate and the peak reached are printed when the run ends; the report
+itself shows the traffic that actually ran. Adaptive runs need `-r/--rate`, cannot be
+combined with `--raw`, and ignore scenario ramps because the controller owns pacing.
+
 ## Raw mode
 
 `--raw` replaces the HTTP stack with a hand-written HTTP/1.1 keep-alive transport on
@@ -210,6 +224,9 @@ origin; the file carries data only, never code.
   Ramp duration replaces `-d`.
 - `--poisson` draws open-loop arrivals from an exponential distribution around the target
   rate instead of a fixed cadence, so staged ramps produce bursty, realistic traffic.
+- `--slo METRIC=LIMIT` turns a `-r/--rate` run adaptive: a controller re-tunes the offered
+  rate every second, climbing while the metric stays under 85% of the limit and backing off
+  when it exceeds it. `--rate-min`/`--rate-max` bound the search.
 - `warmup` traffic is measured but excluded from the report; the timeline starts afterwards.
 - `{column}` placeholders are filled from the CSV feed, cycling rows per worker.
 - `think_time` is applied between requests in closed mode only; the open-loop feed owns pacing.

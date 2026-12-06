@@ -37,6 +37,19 @@ pub struct Cli {
     #[arg(long)]
     pub poisson: bool,
 
+    /// Adaptive mode: steer the offered rate towards METRIC=LIMIT, for
+    /// example `--slo p99=50ms`. Requires -r/--rate as the starting point.
+    #[arg(long)]
+    pub slo: Option<String>,
+
+    /// Lower bound for the adaptive rate (requests per second).
+    #[arg(long)]
+    pub rate_min: Option<f64>,
+
+    /// Upper bound for the adaptive rate (requests per second).
+    #[arg(long)]
+    pub rate_max: Option<f64>,
+
     /// Test duration, e.g. 10s, 500ms, 1m.
     #[arg(short = 'd', long, default_value = "10s", value_parser = parse_duration)]
     pub duration: Duration,

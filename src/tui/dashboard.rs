@@ -219,6 +219,7 @@ mod tests {
             prometheus_token: None,
             raw: false,
             poisson: false,
+            slo: None,
         }
     }
 
