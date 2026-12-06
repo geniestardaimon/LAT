@@ -39,7 +39,7 @@ pending operator approval.
 ```powershell
 cargo build --release
 cargo run --release --example echo_server
-.\scripts\bench.ps1 -Concurrency 64 -Duration 10s -Out bench/closed.json
+ .\scripts\bench.ps1 -Baseline C:\path\to\lat-2.1.2.exe -Candidate .\target\release\lat.exe
 ```
 
 See [`scripts/soak.ps1`](../scripts/soak.ps1) for the long-run memory check.

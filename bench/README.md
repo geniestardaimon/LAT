@@ -16,13 +16,19 @@ The server binds `127.0.0.1:8099`.
 ## Closed loop throughput
 
 ```powershell
-.\scripts\bench.ps1 -Concurrency 64 -Duration 10s -Out bench/closed.json
+.\scripts\bench.ps1 -Baseline C:\path\to\lat-2.1.2.exe -Candidate .\target\release\lat.exe
+```
+
+The harness restarts the echo server for each side, discards a 5 s warmup, runs
+5 rounds of 30 s in alternating order and prints the median with the IQR for
+rate, p50, p99 and client CPU, plus the candidate delta. Use `-Raw` for raw mode
+and `-Affinity 0x0F` to pin the client.
 ```
 
 ## Open loop rate accuracy
 
 ```powershell
-.\scripts\bench.ps1 -Rate 5000 -Duration 10s -Out bench/open.json
+lat http://127.0.0.1:8099/ --rate 5000 -d 10s --no-tui --json bench/open.json
 ```
 
 Rate accuracy is `completed / (rate * seconds)`; the scorecard target is
