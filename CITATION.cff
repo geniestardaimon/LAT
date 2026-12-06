@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use LAT in research, cite the repository."
+title: "LAT - Load Analysis Tool"
+type: software
+license: MIT OR Apache-2.0
+license-url: https://github.com/geniestardaimon/LAT/blob/main/LICENSE-MIT
+repository-code: "https://github.com/geniestardaimon/LAT"
+abstract: >-
+  An authorised load and latency analysis tool with scenarios, response
+  checks, adaptive rate control and a native HTTP transport.
+authors:
+  - name: "LAT contributors"
