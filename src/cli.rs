@@ -37,6 +37,11 @@ pub struct Cli {
     #[arg(long)]
     pub poisson: bool,
 
+    /// Use the hand-written HTTP/1.1 transport while keeping full analytics
+    /// (latency, time to first byte, status codes). Plain http targets only.
+    #[arg(long)]
+    pub fast: bool,
+
     /// Adaptive mode: steer the offered rate towards METRIC=LIMIT, for
     /// example `--slo p99=50ms`. Requires -r/--rate as the starting point.
     #[arg(long)]

@@ -77,6 +77,30 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if Duration::from_secs(cli.timeout) > MAX_TIMEOUT {
         bail!("timeout must be at most {} seconds", MAX_TIMEOUT.as_secs());
     }
+    if cli.fast && cli.raw {
+        bail!("--fast and --raw are mutually exclusive");
+    }
+    if cli.fast {
+        if cli.rate.is_some() {
+            bail!("--fast runs in closed-loop mode only; drop --rate");
+        }
+        if cli.scenario.is_some() {
+            bail!("--fast does not support --scenario yet");
+        }
+        if cli.proxy.is_some() {
+            bail!("--fast does not support --proxy");
+        }
+        if cli.http2 || cli.no_http2 {
+            bail!("--fast speaks HTTP/1.1 only; drop --http2/--no-http2");
+        }
+        if cli.insecure
+            || cli.ca_cert.is_some()
+            || cli.client_cert.is_some()
+            || cli.client_key.is_some()
+        {
+            bail!("--fast is limited to plain http targets");
+        }
+    }
     if cli.poisson && cli.rate.is_none() {
         bail!("--poisson requires -r/--rate (closed-loop runs have no scheduled arrivals)");
     }

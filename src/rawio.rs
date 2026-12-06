@@ -124,12 +124,14 @@ pub async fn worker(endpoint: Arc<Endpoint>, timeout: Duration, end: Instant) ->
                 &endpoint.request,
                 &mut buffer,
                 endpoint.head_only,
+                started,
             ),
         )
         .await
         {
             Ok(Ok(done)) => {
                 stats.record_raw_success(done.status, started.elapsed(), done.bytes);
+                let _ = done.ttfb;
                 if done.close {
                     stream = None;
                 }
@@ -153,6 +155,7 @@ struct Done {
     status: u16,
     bytes: u64,
     close: bool,
+    ttfb: Duration,
 }
 
 async fn roundtrip(
@@ -160,7 +163,9 @@ async fn roundtrip(
     request: &[u8],
     buffer: &mut bytes::BytesMut,
     head_only: bool,
+    started: Instant,
 ) -> Result<Done> {
+    let ttfb = || started.elapsed();
     stream
         .write_all(request)
         .await
@@ -176,6 +181,7 @@ async fn roundtrip(
                         status: head.status,
                         bytes: 0,
                         close: head.close,
+                        ttfb: ttfb(),
                     });
                 }
             }
@@ -186,6 +192,7 @@ async fn roundtrip(
                     status: head.status,
                     bytes,
                     close,
+                    ttfb: ttfb(),
                 });
             }
         }
@@ -203,6 +210,7 @@ async fn roundtrip(
                         status: head.status,
                         bytes: (buffer.len() - head.end) as u64,
                         close: true,
+                        ttfb: ttfb(),
                     });
                 }
             }
@@ -367,6 +375,72 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
+}
+
+/// Runs the same hand-written HTTP/1.1 loop as [`worker`] but records full
+/// analytics: latency, time to first byte, status codes and byte counts.
+pub async fn worker_fast(endpoint: Arc<Endpoint>, timeout: Duration, end: Instant) -> WorkerStats {
+    let mut stats = WorkerStats::new();
+    let mut buffer = bytes::BytesMut::with_capacity(64 * 1024);
+    let mut stream: Option<TcpStream> = None;
+
+    while Instant::now() < end {
+        let reused = stream.is_some();
+        if stream.is_none() {
+            match tokio::time::timeout(timeout, TcpStream::connect(endpoint.addr)).await {
+                Ok(Ok(connection)) => {
+                    let _ = connection.set_nodelay(true);
+                    stream = Some(connection);
+                }
+                _ => {
+                    stats.record_failure();
+                    continue;
+                }
+            }
+        }
+        let remaining = end.saturating_duration_since(Instant::now()).min(timeout);
+        if remaining.is_zero() {
+            break;
+        }
+        let connection = stream.as_mut().expect("the connection is open");
+        let started = Instant::now();
+        match tokio::time::timeout(
+            remaining,
+            roundtrip(
+                connection,
+                &endpoint.request,
+                &mut buffer,
+                endpoint.head_only,
+                started,
+            ),
+        )
+        .await
+        {
+            Ok(Ok(done)) => {
+                let latency = started.elapsed();
+                stats.record_success(
+                    done.status,
+                    latency,
+                    done.ttfb,
+                    done.bytes,
+                    latency,
+                    Duration::ZERO,
+                );
+                if done.close {
+                    stream = None;
+                }
+            }
+            _ => {
+                stream = None;
+                if reused {
+                    continue;
+                }
+                stats.record_failure();
+            }
+        }
+    }
+
+    stats
 }
 
 #[cfg(test)]

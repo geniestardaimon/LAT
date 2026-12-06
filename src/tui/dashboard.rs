@@ -220,6 +220,7 @@ mod tests {
             prometheus: None,
             prometheus_token: None,
             raw: false,
+            fast: false,
             poisson: false,
             slo: None,
             ws: false,

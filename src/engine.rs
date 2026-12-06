@@ -409,6 +409,7 @@ pub struct Config {
     pub prometheus: Option<SocketAddr>,
     pub prometheus_token: Option<String>,
     pub raw: bool,
+    pub fast: bool,
     pub poisson: bool,
     pub slo: Option<crate::slo::Slo>,
     pub ws: bool,
@@ -502,6 +503,7 @@ impl Config {
                     .filter(|token| !token.is_empty())
             }),
             raw: cli.raw,
+            fast: cli.fast,
             poisson: cli.poisson && cli.rate.is_some(),
             slo: cli
                 .slo
@@ -1279,6 +1281,9 @@ pub async fn run_data(
     if cfg.raw {
         return run_raw(cfg, deadline, progress).await;
     }
+    if cfg.fast {
+        return run_fast(cfg, deadline, progress).await;
+    }
     if cfg.ws {
         return run_ws(cfg, deadline, progress).await;
     }
@@ -1445,6 +1450,54 @@ pub async fn run_data(
         stats,
         steps,
         timeline,
+    })
+}
+
+async fn run_fast(
+    cfg: Arc<Config>,
+    deadline: Instant,
+    progress: Option<watch::Sender<Summary>>,
+) -> Result<RunData> {
+    if let Mode::Open { .. } = cfg.mode {
+        bail!("--fast runs in closed-loop mode only; drop --rate");
+    }
+    let endpoint = Arc::new(crate::rawio::build(&cfg)?);
+    let started = Instant::now();
+    let configured_end = started
+        .checked_add(cfg.duration)
+        .unwrap_or_else(|| started + crate::guard::MAX_DURATION);
+    let end = if deadline > started {
+        deadline.min(configured_end)
+    } else {
+        configured_end
+    };
+    let workers = match cfg.mode {
+        Mode::Closed { concurrency } => concurrency.max(1),
+        Mode::Open { .. } => 0,
+    };
+    let mut handles = Vec::new();
+    for _ in 0..workers {
+        handles.push(tokio::spawn(crate::rawio::worker_fast(
+            endpoint.clone(),
+            cfg.timeout,
+            end,
+        )));
+    }
+    let mut merged = WorkerStats::new();
+    for handle in handles {
+        let stats = handle.await.context("a fast worker panicked")?;
+        merged.merge_ref(&stats);
+    }
+    let elapsed = Instant::now().saturating_duration_since(started);
+    let summary = summarize(merged.clone(), elapsed, 0);
+    if let Some(tx) = &progress {
+        let _ = tx.send(summary.clone());
+    }
+    Ok(RunData {
+        summary,
+        stats: merged,
+        steps: Vec::new(),
+        timeline: Vec::new(),
     })
 }
 

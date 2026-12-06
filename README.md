@@ -195,6 +195,22 @@ and cuts it 15% when the limit is exceeded. `--rate-min`/`--rate-max` bound the 
 itself shows the traffic that actually ran. Adaptive runs need `-r/--rate`, cannot be
 combined with `--raw`, and ignore scenario ramps because the controller owns pacing.
 
+## Fast mode
+
+`--fast` keeps the hand-written HTTP/1.1 keep-alive transport but records the
+same analytics as the default engine: latency, time to first byte, status
+codes and response bytes.
+
+```sh
+lat http://127.0.0.1:8099 -c 64 --fast
+```
+
+It is limited to plain `http://` targets in closed-loop mode. `--fast` is
+mutually exclusive with `--raw`, and it refuses `--rate`, `--scenario`,
+`--proxy`, `--http2`/`--no-http2` and the TLS flags rather than quietly
+ignoring them. Use `--raw` when you only need counters, and the default engine
+when you need scenarios, cookies, TLS, HTTP/2 or a proxy.
+
 ## Raw mode
 
 `--raw` replaces the HTTP stack with a hand-written HTTP/1.1 keep-alive transport on

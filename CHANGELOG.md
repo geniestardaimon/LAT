@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.0 - 2026-12-06
+
+- Add `--fast`: the hand-written HTTP/1.1 keep-alive transport with full
+  analytics (latency, time to first byte, status codes and bytes) instead of
+  the counters-only `--raw` mode. Plain `http://` targets, closed loop.
+- Reject `--fast` combined with `--raw`, `--rate`, `--scenario`, `--proxy`,
+  `--http2`/`--no-http2` or TLS flags so the mode cannot silently change
+  semantics.
+- Reuse the incremental response parser, so chunked and until-close bodies
+  are handled the same way as in `--raw`.
+
 ## 2.2.0 - 2026-12-06
 
 - Rewrite `scripts/bench.ps1` as an interleaved A/B harness: fresh server per side,
