@@ -124,18 +124,27 @@ async fn run() -> Result<ExitCode> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            lat::cli::Command::Agent { bind, token } => {
-                let token = token.or_else(|| {
-                    std::env::var("LAT_AGENT_TOKEN")
-                        .ok()
-                        .filter(|token| !token.is_empty())
-                });
+            lat::cli::Command::Agent {
+                bind,
+                token,
+                allow_public,
+            } => {
+                let token = token
+                    .filter(|value| !value.is_empty())
+                    .or_else(|| {
+                        std::env::var("LAT_AGENT_TOKEN")
+                            .ok()
+                            .filter(|token| !token.is_empty())
+                    })
+                    .context(
+                        "the agent requires a non-empty token; pass --token or set LAT_AGENT_TOKEN",
+                    )?;
                 let listener = tokio::net::TcpListener::bind(bind)
                     .await
                     .with_context(|| format!("cannot bind the agent to {bind}"))?;
                 let local = listener.local_addr().unwrap_or(bind);
                 println!("lat agent listening on {local}");
-                lat::agent::serve(listener, token).await?;
+                lat::agent::serve(listener, Some(token), allow_public).await?;
                 return Ok(ExitCode::SUCCESS);
             }
         }
@@ -355,7 +364,11 @@ fn child_args(
     workers: usize,
     out: &std::path::Path,
 ) -> Vec<String> {
-    let mut args = vec!["--no-tui".to_owned(), target.to_owned()];
+    let mut args = vec![
+        "--no-tui".to_owned(),
+        "--assume-authorized".to_owned(),
+        target.to_owned(),
+    ];
     match rate {
         Some(rate) => {
             args.push("--rate".to_owned());
@@ -457,7 +470,7 @@ async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
         guard::validate_pinned(&raw, addrs)?
     };
     guard::enforce_caps(&cli)?;
-    guard::authorize(&target, authorized)?;
+    guard::authorize(&target, authorized && cli.assume_authorized)?;
     let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
     let deadline = Instant::now()
         .checked_add(cfg.duration)

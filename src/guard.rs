@@ -49,8 +49,18 @@ fn validate_with(raw: &str, pinned: Option<Vec<SocketAddr>>) -> Result<Target> {
         Some(addrs) if !addrs.is_empty() => addrs,
         _ => resolve(&host, port),
     };
-    if addrs.iter().copied().any(is_link_local_addr) {
-        bail!("'{host}' resolves to a link-local address, which is not supported");
+    if addrs.is_empty() {
+        bail!("cannot resolve '{host}': refusing to run without a pinned address");
+    }
+    for addr in &addrs {
+        match addr.ip() {
+            IpAddr::V4(v4) => validate_v4(v4)?,
+            IpAddr::V6(v6) => validate_v6(v6)?,
+        }
+    }
+    let local = addrs.iter().filter(|addr| ip_is_local(addr.ip())).count();
+    if local != 0 && local != addrs.len() {
+        bail!("'{host}' resolves to both local and public addresses; refusing to run");
     }
     let is_local = host_is_local(&host, &addrs);
 
@@ -247,6 +257,12 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if websocket && !cli.ws {
         bail!("ws:// targets require --ws");
     }
+    if cli.ws && cli.proxy.is_some() {
+        bail!("--ws does not support --proxy");
+    }
+    if cli.ws && cli.cookie_jar {
+        bail!("--ws does not support --cookie-jar");
+    }
     if cli.sse && websocket {
         bail!("--sse needs an http:// or https:// target");
     }
@@ -271,9 +287,23 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
         {
             bail!("--agents requires --agent-token (or LAT_AGENT_TOKEN)");
         }
+        if cli
+            .agent_token
+            .as_deref()
+            .is_some_and(|token| token.is_empty())
+        {
+            bail!("--agent-token must not be empty");
+        }
         if !matches!(scheme.as_str(), "http" | "https") {
             bail!("--agents needs an http:// or https:// target");
         }
+    }
+    if cli
+        .prometheus_token
+        .as_deref()
+        .is_some_and(|token| token.is_empty())
+    {
+        bail!("--prometheus-token must not be empty");
     }
     if cli.shards == 0 {
         bail!("--shards must be at least 1");
@@ -433,13 +463,6 @@ fn parse_ip(host: &str) -> Option<IpAddr> {
     bare.parse::<IpAddr>().ok()
 }
 
-fn is_link_local_addr(addr: SocketAddr) -> bool {
-    match addr.ip() {
-        IpAddr::V4(ip) => ip.octets()[0] == 169 && ip.octets()[1] == 254,
-        IpAddr::V6(ip) => (ip.segments()[0] & 0xffc0) == 0xfe80,
-    }
-}
-
 fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
     if let Some(ip) = parse_ip(host) {
         return vec![SocketAddr::new(ip, port)];
@@ -483,6 +506,37 @@ fn is_link_local_v6(ip: Ipv6Addr) -> bool {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn rejects_empty_tokens() {
+        let agents = Cli::try_parse_from([
+            "lat",
+            "http://127.0.0.1/",
+            "--agents",
+            "127.0.0.1:1",
+            "--agent-token",
+            "",
+        ])
+        .unwrap();
+        assert!(enforce_caps(&agents).is_err());
+        let metrics = Cli::try_parse_from([
+            "lat",
+            "http://127.0.0.1/",
+            "--prometheus",
+            "127.0.0.1:9090",
+            "--prometheus-token",
+            "",
+        ])
+        .unwrap();
+        assert!(enforce_caps(&metrics).is_err());
+    }
+
+    #[test]
+    fn refuses_unresolvable_and_unsafe_hosts() {
+        assert!(validate("http://lat-does-not-exist.invalid/").is_err());
+        assert!(validate("http://0.0.0.0/").is_err());
+        assert!(validate("http://255.255.255.255/").is_err());
+    }
 
     #[test]
     fn every_exclusive_rule_is_reachable() {

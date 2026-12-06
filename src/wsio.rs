@@ -1,41 +1,126 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
+use rustls_pki_types::ServerName;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderName;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::metrics::WorkerStats;
-
+use crate::engine::TlsSettings;
 use crate::limits::MAX_FRAME_BYTES;
 /// Cap on a single message and frame accepted from the server.
 use crate::limits::MAX_MESSAGE_BYTES;
+use crate::metrics::WorkerStats;
+
+/// Everything a worker needs to reach the authorized address.
+pub struct Target {
+    pub url: String,
+    pub host: String,
+    pub pin: SocketAddr,
+    pub secure: bool,
+    pub tls: TlsSettings,
+    pub headers: Vec<(String, String)>,
+    pub auth: Option<String>,
+}
+
+pub trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+
+type BoxedStream = Box<dyn Stream>;
+type Socket = tokio_tungstenite::WebSocketStream<BoxedStream>;
+
+fn websocket_config() -> WebSocketConfig {
+    WebSocketConfig {
+        max_message_size: Some(MAX_MESSAGE_BYTES),
+        max_frame_size: Some(MAX_FRAME_BYTES),
+        ..WebSocketConfig::default()
+    }
+}
+
+fn request_for(
+    target: &Target,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
+    let mut request = target
+        .url
+        .as_str()
+        .into_client_request()
+        .context("the WebSocket URL is not a valid request")?;
+    let headers = request.headers_mut();
+    for (name, value) in &target.headers {
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host"
+                | "connection"
+                | "upgrade"
+                | "sec-websocket-key"
+                | "sec-websocket-version"
+                | "sec-websocket-extensions"
+                | "sec-websocket-protocol"
+        ) {
+            continue;
+        }
+        let parsed = HeaderName::from_bytes(name.as_bytes())
+            .with_context(|| format!("invalid header name '{name}'"))?;
+        headers.insert(parsed, value.parse().context("invalid header value")?);
+    }
+    if let Some(auth) = &target.auth {
+        headers.insert(
+            HeaderName::from_static("authorization"),
+            auth.parse().context("invalid authorization value")?,
+        );
+    }
+    Ok(request)
+}
+
+/// Connect to the pinned address and run the WebSocket handshake over it.
+async fn connect(target: &Target) -> Result<Socket> {
+    let request = request_for(target)?;
+    let config = Some(websocket_config());
+    let tcp = TcpStream::connect(target.pin)
+        .await
+        .with_context(|| format!("cannot connect to {}", target.pin))?;
+    tcp.set_nodelay(true).ok();
+    let stream: BoxedStream = if target.secure {
+        let client = Arc::new(crate::engine::tls_client_config(&target.tls)?);
+        let connector = tokio_rustls::TlsConnector::from(client);
+        let server = ServerName::try_from(target.host.clone())
+            .context("the WebSocket host is not a valid TLS name")?;
+        Box::new(
+            connector
+                .connect(server, tcp)
+                .await
+                .context("the WebSocket TLS handshake failed")?,
+        )
+    } else {
+        Box::new(tcp)
+    };
+    let (socket, _response) = tokio_tungstenite::client_async_with_config(request, stream, config)
+        .await
+        .context("the WebSocket handshake failed")?;
+    Ok(socket)
+}
 
 /// One WebSocket worker: connects once, then measures the round trip of every
 /// message it sends until the run ends. Ping and pong frames are skipped.
 pub async fn worker(
-    url: String,
+    target: Arc<Target>,
     payload: Arc<String>,
     timeout: Duration,
     end: Instant,
 ) -> WorkerStats {
     let mut stats = WorkerStats::new();
-    let mut socket = None;
+    let mut socket: Option<Socket> = None;
 
     while Instant::now() < end {
         if socket.is_none() {
-            let config = WebSocketConfig {
-                max_message_size: Some(MAX_MESSAGE_BYTES),
-                max_frame_size: Some(MAX_FRAME_BYTES),
-                ..WebSocketConfig::default()
-            };
-            match tokio::time::timeout(
-                timeout,
-                tokio_tungstenite::connect_async_with_config(url.as_str(), Some(config), false),
-            )
-            .await
-            {
-                Ok(Ok((stream, _))) => socket = Some(stream),
+            match tokio::time::timeout(timeout, connect(&target)).await {
+                Ok(Ok(stream)) => socket = Some(stream),
                 _ => {
                     stats.record_failure();
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -74,7 +159,7 @@ pub async fn worker(
         .await;
 
         match round {
-            Ok(Ok(bytes)) => stats.record_raw_success(101, started.elapsed(), bytes as u64),
+            Ok(Ok(bytes)) => stats.record_ws_success(started.elapsed(), bytes as u64),
             _ => {
                 stats.record_failure();
                 socket = None;

@@ -689,6 +689,10 @@ where
     Ok(builder.wrap_connector(connector))
 }
 
+pub(crate) fn tls_client_config(tls: &TlsSettings) -> Result<rustls::ClientConfig> {
+    build_tls_config(tls)
+}
+
 fn build_tls_config(tls: &TlsSettings) -> Result<rustls::ClientConfig> {
     let mut roots = RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
@@ -1571,11 +1575,30 @@ async fn run_ws(
         Mode::Open { .. } => bail!("--ws runs in closed-loop mode only; drop --rate"),
     };
     let url = cfg.uri.to_string();
+    let host = cfg
+        .uri
+        .host()
+        .context("--ws needs a target host")?
+        .to_owned();
+    let pin = cfg
+        .pinned
+        .first()
+        .copied()
+        .context("--ws needs a resolved target address")?;
+    let ws_target = Arc::new(crate::wsio::Target {
+        url,
+        host,
+        pin,
+        secure: cfg.uri.scheme_str() == Some("wss"),
+        tls: cfg.tls.clone(),
+        headers: cfg.headers.clone(),
+        auth: cfg.auth.clone(),
+    });
     let payload = Arc::new(cfg.ws_message.clone());
     let mut group = TaskGroup::new();
     for _ in 0..workers {
         group.push(tokio::spawn(crate::wsio::worker(
-            url.clone(),
+            ws_target.clone(),
             payload.clone(),
             cfg.timeout,
             end,

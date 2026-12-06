@@ -452,6 +452,7 @@ async fn ws_mode_round_trips_messages() {
     let addr = spawn_server().await;
     let mut base = config(addr, Mode::Closed { concurrency: 2 });
     base.uri = format!("ws://{addr}/ws").parse().unwrap();
+    base.pinned = vec![addr];
     base.ws = true;
     base.duration = Duration::from_millis(800);
     let deadline = Instant::now() + Duration::from_millis(800);
@@ -472,7 +473,7 @@ async fn distributed_run_merges_two_agents() {
     for _ in 0..2 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         agents.push(listener.local_addr().unwrap());
-        tokio::spawn(lat::agent::serve(listener, Some(token.to_owned())));
+        tokio::spawn(lat::agent::serve(listener, Some(token.to_owned()), false));
     }
 
     let mut base = config(addr, Mode::Closed { concurrency: 4 });

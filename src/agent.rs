@@ -205,12 +205,10 @@ pub fn split_concurrency(total: usize, agents: usize) -> Vec<u64> {
         .collect()
 }
 
-pub async fn serve(listener: TcpListener, token: Option<String>) -> Result<()> {
-    let addr = listener
-        .local_addr()
-        .context("cannot read the agent address")?;
-    if !addr.ip().is_loopback() && token.is_none() {
-        bail!("binding a non-loopback agent requires a token");
+pub async fn serve(listener: TcpListener, token: Option<String>, allow_public: bool) -> Result<()> {
+    let token = token.filter(|value| !value.is_empty());
+    if token.is_none() {
+        bail!("the agent requires a non-empty token; pass --token or set LAT_AGENT_TOKEN");
     }
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let jobs = Arc::new(Semaphore::new(MAX_JOBS));
@@ -226,7 +224,7 @@ pub async fn serve(listener: TcpListener, token: Option<String>) -> Result<()> {
         let token = token.clone();
         let jobs = jobs.clone();
         tokio::spawn(async move {
-            let _ = handle(stream, peer, token, jobs).await;
+            let _ = handle(stream, peer, token, jobs, allow_public).await;
             drop(permit);
         });
     }
@@ -237,6 +235,7 @@ async fn handle(
     peer: SocketAddr,
     token: Option<String>,
     jobs: Arc<Semaphore>,
+    allow_public: bool,
 ) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let reader = BufReader::new(read);
@@ -255,7 +254,7 @@ async fn handle(
                 Ok(permit) => permit,
                 Err(_) => return Ok(()),
             };
-            let report = match run_job(job, token).await {
+            let report = match run_job(job, token, allow_public).await {
                 Ok(report) => report,
                 Err(error) => Report::failed(&format!("{error:#}")),
             };
@@ -294,7 +293,7 @@ impl Report {
     }
 }
 
-async fn run_job(job: Job, token: Option<String>) -> Result<Report> {
+async fn run_job(job: Job, token: Option<String>, allow_public: bool) -> Result<Report> {
     match (&token, &job.token) {
         (Some(expected), Some(given)) if constant_time_eq(expected, given) => {}
         (None, _) => {}
@@ -345,6 +344,17 @@ async fn run_job(job: Job, token: Option<String>) -> Result<Report> {
         .as_deref()
         .context("the job has no target")
         .and_then(guard::validate)?;
+    if !target.is_local && !allow_public {
+        bail!(
+            "the agent refuses public target '{}'; start it with --allow-public to opt in",
+            target.host
+        );
+    }
+    eprintln!(
+        "agent job accepted: {} connections for {}",
+        job.concurrency,
+        crate::report::redact_url(target.url.as_str())
+    );
     let cfg = Arc::new(Config::from_cli(&cli, &target)?);
     let data = engine::run_data(cfg, Instant::now(), None, false).await?;
     Report::from_stats(&data.stats)

@@ -15,16 +15,23 @@ the output of `lat --version`. Do not open a public issue for a vulnerability.
 - Targets must be owned by you or explicitly authorized. Public hosts require typing the host
   name back; `--assume-authorized` exists for automation only.
 - Local/public classification is decided once at startup, and resolved addresses are pinned for
-  the whole run.
+  the whole run. Resolution failure is fatal, every resolved address is checked, and a name that
+  mixes local and public answers is refused. With `--proxy` the target is resolved by the proxy,
+  so classification is delegated to the proxy; the pinning guarantee does not apply there.
 - Redirects are never followed, scenarios are same-origin data files, and scenario input is
   capped at 16 MiB and 1,000 steps.
 - `Authorization`, `Cookie`, `Set-Cookie` and `X-Api-Key` headers are stripped from profiles and
   run archives. `runs.log` never stores tokens, headers or bodies.
 - `--prometheus` binds loopback addresses only. `--insecure` prints a warning.
-- Distributed runs (`lat agent`) are opt-in and single-operator: agents listen on loopback
-  unless you pass `--bind` with a token, compare tokens in constant time, and re-apply the same
-  target authorization and ceilings as a local run. The protocol is newline-delimited JSON over
-  plaintext TCP, so keep it on a trusted network or tunnel it.
+- Distributed runs (`lat agent`) are opt-in and single-operator: an agent always requires a
+  non-empty token, compares it in constant time, refuses public targets unless started with
+  `--allow-public`, logs every accepted job target, and re-applies the same ceilings as a local
+  run. The protocol is newline-delimited JSON over plaintext TCP, so keep it on a trusted
+  network or tunnel it.
+- `--ws` and `--sse` connect to the pinned address, honour `-H` and `--bearer`/`--basic`, and
+  reject `--proxy` and `--cookie-jar`. `--ws` honours the TLS flags. Scenarios, agents and shard
+  children re-apply the same gate; a shard child only trusts its parent when it also received
+  `--assume-authorized`.
 - No spoofing, amplification or arbitrary scripting are part of this project.
 
 ## Dependencies

@@ -257,9 +257,12 @@ pub enum Command {
         /// Address to bind the agent to.
         #[arg(long, default_value = "127.0.0.1:7878")]
         bind: std::net::SocketAddr,
-        /// Shared token; required for non-loopback binds (or LAT_AGENT_TOKEN).
+        /// Shared token; required for every bind (or LAT_AGENT_TOKEN).
         #[arg(long)]
         token: Option<String>,
+        /// Allow jobs that target public addresses (refused by default).
+        #[arg(long)]
+        allow_public: bool,
     },
 }
 

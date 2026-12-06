@@ -96,6 +96,17 @@ impl WorkerStats {
         self.checks_failed += 1;
     }
 
+    /// A completed WebSocket round trip: the upgrade succeeded, so 101 counts
+    /// as ok and no HTTP error is raised.
+    pub fn record_ws_success(&mut self, latency: Duration, bytes: u64) {
+        self.attempted += 1;
+        self.completed += 1;
+        self.ok += 1;
+        self.bytes += bytes;
+        *self.status.entry(101).or_insert(0) += 1;
+        self.latency_us.record(to_micros(latency)).ok();
+    }
+
     pub fn record_raw_success(&mut self, status: u16, latency: Duration, bytes: u64) {
         self.attempted += 1;
         self.completed += 1;
