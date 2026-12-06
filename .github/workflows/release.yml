@@ -142,5 +142,5 @@ jobs:
           cat artifacts/*.sha256 > SHA256SUMS
           gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "LAT ${TAG_NAME#v}" --generate-notes
-          gh release upload "$TAG_NAME" --repo "$GITHUB_REPOSITORY" artifacts/*.tar.gz artifacts/*.zip SHA256SUMS
+          gh release upload "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --clobber artifacts/*.tar.gz artifacts/*.zip SHA256SUMS
           gh release edit "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
