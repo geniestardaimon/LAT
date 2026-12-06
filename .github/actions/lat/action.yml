@@ -42,7 +42,7 @@ runs:
         EXTRA: ${{ inputs.args }}
       run: |
         set -euo pipefail
-        args=(--no-tui --assume-authorized --json lat-report.json --html lat-report.html --fail-on p99=500ms)
+        args=(--no-tui --assume-authorized --json lat-report.json --html lat-report.html --junit lat-report.xml --fail-on p99=500ms)
         if [ -n "$SCENARIO" ]; then
           args+=(--scenario "$SCENARIO")
         fi
@@ -55,4 +55,5 @@ runs:
         path: |
           lat-report.json
           lat-report.html
+          lat-report.xml
         if-no-files-found: ignore

@@ -1,8 +1,8 @@
 # LAT Measurement Contract v1
 
 Frozen at 1.0.0. Anything described here is a compatibility promise for the
-`1.x` line. Additions are allowed in minor releases; removals or meaning
-changes require a new major version.
+`1.x` and `2.x` lines. Additions are allowed in minor releases; removals or
+meaning changes require a new major version.
 
 ## Scope
 
@@ -16,6 +16,8 @@ CLI surface, exit codes, report formats, on-disk state and the safety gates.
 | 0 | run completed and every `--fail-on` check passed |
 | 1 | validation, authorization, transport setup or IO error |
 | 2 | at least one `--fail-on` threshold was breached |
+| 64 | CLI usage error |
+| 130 | operator interrupt (Ctrl-C) with a partial summary |
 
 ## Report JSON
 
@@ -33,9 +35,9 @@ Top level:
 
 Summary fields:
 
-`attempted`, `completed`, `transport_errors`, `ok`, `bytes`, `elapsed_s`,
-`rps`, `throughput_mib_s`, `dropped`, `latency_ms`, `ttfb_ms`, `corrected_ms`,
-`queue_ms`, `status_codes`, `timeline`, `steps`.
+`attempted`, `completed`, `transport_errors`, `http_errors`, `server_errors`, `ok`,
+`checks_failed`, `bytes`, `elapsed_s`, `rps`, `throughput_mib_s`, `dropped`, `latency_ms`,
+`ttfb_ms`, `corrected_ms`, `queue_ms`, `status_codes`, `timeline`, `steps`.
 
 Each percentile block (`latency_ms`, `ttfb_ms`, `corrected_ms`, `queue_ms`) has
 `p50`, `p90`, `p99`, `p999`, `min`, `max`, `mean`, `stdev` in milliseconds.
@@ -43,8 +45,8 @@ Each percentile block (`latency_ms`, `ttfb_ms`, `corrected_ms`, `queue_ms`) has
 Each `timeline` row has `second`, `completed`, `rps`, `errors`, `p50_ms`,
 `p99_ms`, `corrected_p50_ms`, `corrected_p99_ms`.
 
-Each `steps` row has `name`, `attempted`, `completed`, `errors`, `ok`, `bytes`,
-`rps`, `latency_ms`, `ttfb_ms`.
+Each `steps` row has `name`, `attempted`, `completed`, `errors`, `ok`,
+`checks_failed`, `bytes`, `rps`, `latency_ms`, `ttfb_ms`.
 
 The golden fixture `tests/fixtures/summary_v1.json` pins this schema; changing
 it is a contract break.
@@ -78,13 +80,14 @@ stripped from profiles and archives. The manifest hashes header names only.
 
 ## Safety invariants
 
-- Only `http` and `https` targets are accepted.
+- Only `http`, `https`, `ws` and `wss` targets are accepted; `ws`/`wss` require `--ws`.
 - Public targets require interactive confirmation or `--assume-authorized`.
 - Unsafe addresses (`0.0.0.0`, broadcast, multicast, link-local) are refused.
 - Default ceilings: 1000 rps, 50 connections, 256 workers, 600 seconds.
 - Redirects are never followed; 3xx responses are counted as-is.
 - `--prometheus` binds loopback only.
-- No remote agents: sharding is local and spawns the same binary.
+- Sharding is local and spawns the same binary. Distributed runs are opt-in, are limited to
+  one connection per agent job, and require a token (see `SECURITY.md`).
 
 ## Verification
 
@@ -100,3 +103,17 @@ Windows, Linux and macOS with `cargo deny check`.
 - Sharded runs merge interval histograms sample by sample; the timeline keeps one row per
   second of the slowest shard.
 - Timeline `errors` counts transport failures in that interval, matching rps and percentiles.
+
+## 1.1.8 to 2.0 additions
+
+- `summary.http_errors` counts responses with status 400 and above; `summary.server_errors`
+  counts 500 and above. `error-rate` is transport errors plus HTTP errors over attempted.
+- `summary.checks_failed` and `steps[].checks_failed` count responses whose `expect` block did
+  not match. A failed check is still a completed request, so it appears in latency percentiles.
+- `--junit PATH` writes one testcase per step plus a `thresholds` case; exit code 2 covers both
+  global and per-step breaches. `lat compare BASE CURRENT` reads two reports and exits 2 when a
+  metric regresses beyond `--tolerance`.
+- `--agents` runs report the merged counters of every agent. WS/SSE and `--raw` runs report
+  message or request latency in `latency_ms` and leave `ttfb_ms`, `corrected_ms` and `queue_ms`
+  empty because no first-byte or scheduling sample exists.
+- Adaptive runs (`--slo`) report the settled rate on stderr; the JSON schema is unchanged.

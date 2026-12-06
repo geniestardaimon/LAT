@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-The latest 1.x release receives security fixes.
+The latest 2.x release receives security fixes.
 
 ## Reporting a vulnerability
 
@@ -21,7 +21,11 @@ the output of `lat --version`. Do not open a public issue for a vulnerability.
 - `Authorization`, `Cookie`, `Set-Cookie` and `X-Api-Key` headers are stripped from profiles and
   run archives. `runs.log` never stores tokens, headers or bodies.
 - `--prometheus` binds loopback addresses only. `--insecure` prints a warning.
-- No remote agents, spoofing, amplification or arbitrary scripting are part of this project.
+- Distributed runs (`lat agent`) are opt-in and single-operator: agents listen on loopback
+  unless you pass `--bind` with a token, compare tokens in constant time, and re-apply the same
+  target authorization and ceilings as a local run. The protocol is newline-delimited JSON over
+  plaintext TCP, so keep it on a trusted network or tunnel it.
+- No spoofing, amplification or arbitrary scripting are part of this project.
 
 ## Dependencies
 
@@ -31,8 +35,10 @@ and unknown registries.
 ## Release integrity
 
 Install scripts download the archive and SHA256SUMS from the same GitHub release, so the
-checksum protects against a corrupted download, not against a compromised release. Verify the
-release tag; for high-assurance use, build from source or check the tag source.
+checksum protects against a corrupted download, not against a compromised release. Release
+assets also carry a build-provenance attestation; `gh attestation verify <archive> --repo
+geniestardaimon/LAT` checks it, and both install scripts run that check when `gh` is available
+(`LAT_SKIP_ATTESTATION=1` skips it).
 
 ## Residual boundaries
 

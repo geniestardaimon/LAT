@@ -23,8 +23,12 @@ authorized for automation), and every run is logged locally.
     even when the server slows down
 - Open-loop measurement rigor: each request carries its scheduled send time, queue wait is
   tracked, and coordinated-omission-corrected latency is reported next to the raw latency
+- Poisson arrivals (`--poisson`) so open-loop inter-arrival times are exponentially distributed
+  instead of evenly spaced
 - Keep-alive connection pooling, HTTP/1.1 and HTTP/2 (ALPN on TLS; `--http2` forces h2 prior
   knowledge on cleartext targets)
+- Raw throughput mode (`--raw`): a hand-written HTTP/1.1 keep-alive path with preformatted
+  requests and counters-only bookkeeping for `http://` targets in closed-loop runs
 - TLS via rustls: system roots, extra `--ca-cert` bundles, mutual TLS with `--client-cert` and
   `--client-key`, and an explicit `--insecure` switch for controlled targets
 - Credentials and sessions: `--bearer`/`--basic` shortcuts and a per-run cookie jar (`--cookie-jar`)
@@ -40,10 +44,13 @@ authorized for automation), and every run is logged locally.
 - Profiles (`~/.lat/profiles.json`) and a per-run archive (`~/.lat/runs/`) with history and
   rerun screens; authorization and cookie headers are never written to profiles
 - Threshold gates for CI: `--fail-on p99=500ms`, `--fail-on error-rate=1%` (exit code 2)
+- Adaptive rate control: `--slo p99=50ms` with `--rate-min`/`--rate-max` steers the requested
+  rate toward the target latency, reporting the settled and peak rate
 - Response checks in scenarios (`expect`: status, contains, regex, JSON paths) with per-step
   thresholds and a JUnit XML report (`--junit`)
 - Variable capture in scenarios (`capture` + `${name}` chaining) so a login token can feed
   authenticated steps
+- Scenario import from recorded HAR captures and OpenAPI documents (`lat import har|openapi`)
 - WebSocket load mode (`--ws` with `--ws-message`) and Server-Sent Events mode (`--sse`) that
   measure message round trips and event inter-arrival latency
 - Text report, JSON report (`--json`), NDJSON event stream (`--ndjson`), HTML report (`--html`), append-only run log (`~/.lat/runs.log`)
@@ -53,9 +60,11 @@ authorized for automation), and every run is logged locally.
 - Shell completions (`--completions bash|zsh|fish|powershell`) and a generated man page (`--man`)
 - Local multi-process sharding (`--shards N`) with exact merged percentiles: children export HDR
   histograms and the parent combines counters, steps and the timeline
+- Distributed runs (`lat agent` plus `--agents`/`--agent-token`): a master splits one closed-loop
+  HTTP test across token-authenticated agents and merges their HDR histograms
 - Streaming response handling: bodies are counted frame by frame, never buffered
-- Bench and soak harnesses (`scripts/bench.ps1`, `scripts/soak.ps1`) plus a bundled loopback
-  server (`cargo run --release --example echo_server`)
+- Bench and soak harnesses (`scripts/bench.ps1`, `scripts/soak.ps1`, `scripts/soak.sh`) plus a
+  bundled loopback server (`cargo run --release --example echo_server`)
 - Safety ceilings: 1000 rps, 50 connections, 256 workers, 600 s; `--unlimited` lifts them
 
 ## Install

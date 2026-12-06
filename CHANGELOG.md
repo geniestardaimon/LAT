@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.0 - 2026-12-06
+
+- Documentation sweep: the roadmap lists every shipped release through 2.0.1, the security
+  policy covers distributed agents and build attestations, and the measurement contract now
+  documents exit codes 64 and 130 plus `http_errors`, `server_errors` and `checks_failed`.
+- Benchmarks record the default and `--raw` transports side by side, report the completed
+  one-hour soak, and document the POSIX soak harness and Poisson arrivals.
+- The composite GitHub Action writes and uploads `lat-report.xml`, and the release runbook
+  covers the locked-build check and attestation verification.
+
 ## 2.0.1 - 2026-12-06
 
 - `lat agent --bind ADDR --token TOKEN` serves distributed jobs; `--agents ADDR,...` splits a
