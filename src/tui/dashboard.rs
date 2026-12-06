@@ -220,6 +220,7 @@ mod tests {
             prometheus: None,
             prometheus_token: None,
             transport: crate::cli::Transport::Hyper,
+            interrupt: None,
             poisson: false,
             slo: None,
             ws: false,

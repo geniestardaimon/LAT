@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.1.0 - 2026-12-06
+
+- Server-sent events reconnect with exponential backoff (100 ms to 5 s), so a
+  refusing or flapping endpoint no longer spins the CPU.
+- `--transport raw` and `--transport fast` stop cleanly on Ctrl-C: the workers
+  return their counters, the partial summary is printed and the run exits 130.
+- `lat agent` answers a job with a clear failure when no job slot frees up within
+  the handshake timeout instead of waiting forever.
+- `queue_ms` stays in the report for schema compatibility and is documented as
+  deprecated; the field is removed in the next major version.
+
 ## 3.0.0 - 2026-12-06
 
 Breaking: `--raw` and `--fast` are gone; use `--transport hyper|raw|fast`, default `hyper`.

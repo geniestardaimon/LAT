@@ -274,16 +274,19 @@ async fn handle(
     }
     let report = match serde_json::from_str::<Job>(line.trim()) {
         Ok(job) => {
-            let permit = match jobs.acquire_owned().await {
-                Ok(permit) => permit,
-                Err(_) => return Ok(()),
-            };
-            let report = match run_job(job, token, allow_public).await {
-                Ok(report) => report,
-                Err(error) => Report::failed(&format!("{error:#}")),
-            };
-            drop(permit);
-            report
+            let slot = tokio::time::timeout(HANDSHAKE_TIMEOUT, jobs.acquire_owned()).await;
+            match slot {
+                Ok(Ok(permit)) => {
+                    let report = match run_job(job, token, allow_public).await {
+                        Ok(report) => report,
+                        Err(error) => Report::failed(&format!("{error:#}")),
+                    };
+                    drop(permit);
+                    report
+                }
+                Ok(Err(_)) => return Ok(()),
+                Err(_) => Report::failed("no job slot became free; retry later"),
+            }
         }
         Err(error) => Report::failed(&format!("invalid job from {peer}: {error}")),
     };

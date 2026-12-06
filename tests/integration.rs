@@ -120,6 +120,7 @@ async fn echo(method: Method, headers: HeaderMap, body: String) -> impl IntoResp
 
 fn config(addr: SocketAddr, mode: Mode) -> Config {
     Config {
+        interrupt: None,
         uri: format!("http://{addr}/").parse().unwrap(),
         method: hyper::Method::GET,
         headers: Vec::new(),

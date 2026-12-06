@@ -180,7 +180,19 @@ async fn run() -> Result<ExitCode> {
     guard::enforce_caps(&cli)?;
     guard::authorize(&target, cli.assume_authorized)?;
 
-    let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
+    let mut cfg = engine::Config::from_cli(&cli, &target)?;
+    if cfg.transport.is_handwritten() {
+        cfg.interrupt = Some(Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let stop = cfg.interrupt.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                if let Some(flag) = stop {
+                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        });
+    }
+    let cfg = Arc::new(cfg);
     let _ = report::log_run_start(&target, &cfg);
 
     let warmup = cfg
@@ -219,13 +231,28 @@ async fn run() -> Result<ExitCode> {
         let engine_cfg = cfg.clone();
         let mut handle =
             tokio::spawn(async move { engine::run(engine_cfg, deadline, Some(tx)).await });
-        tokio::select! {
-            result = &mut handle => result.context("the engine task panicked")??,
-            _ = tokio::signal::ctrl_c() => {
-                handle.abort();
+        if cfg.transport.is_handwritten() {
+            // The workers watch the flag and return their counters, so the
+            // partial summary is real instead of an empty snapshot.
+            let result = handle.await.context("the engine task panicked")??;
+            if cfg
+                .interrupt
+                .as_ref()
+                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+            {
                 interrupted = true;
                 eprintln!("lat: interrupted; reporting the partial measurement");
-                rx.borrow().clone()
+            }
+            result
+        } else {
+            tokio::select! {
+                result = &mut handle => result.context("the engine task panicked")??,
+                _ = tokio::signal::ctrl_c() => {
+                    handle.abort();
+                    interrupted = true;
+                    eprintln!("lat: interrupted; reporting the partial measurement");
+                    rx.borrow().clone()
+                }
             }
         }
     };

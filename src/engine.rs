@@ -409,6 +409,9 @@ pub struct Config {
     pub prometheus: Option<SocketAddr>,
     pub prometheus_token: Option<String>,
     pub transport: crate::cli::Transport,
+    /// Set by the CLI for the hand-written transports so a Ctrl-C can stop
+    /// the workers and still print the partial measurement.
+    pub interrupt: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub poisson: bool,
     pub slo: Option<crate::slo::Slo>,
     pub ws: bool,
@@ -502,6 +505,7 @@ impl Config {
                     .filter(|token| !token.is_empty())
             }),
             transport: cli.transport,
+            interrupt: None,
             poisson: cli.poisson && cli.rate.is_some(),
             slo: cli
                 .slo
@@ -1492,6 +1496,7 @@ async fn run_fast(
             endpoint.clone(),
             cfg.timeout,
             end,
+            cfg.interrupt.clone(),
         )));
     }
     finish_transport(started, progress.as_ref(), group, "fast").await
@@ -1550,6 +1555,7 @@ async fn run_raw(
             endpoint.clone(),
             cfg.timeout,
             end,
+            cfg.interrupt.clone(),
         )));
     }
     finish_transport(started, progress.as_ref(), group, "raw").await
@@ -1635,6 +1641,7 @@ async fn run_sse(
 async fn sse_worker(client: HttpClient, cfg: Arc<Config>, end: Instant) -> WorkerStats {
     let mut stats = WorkerStats::new();
     let vars = crate::capture::Vars::new();
+    let mut backoff = Duration::from_millis(100);
     'streams: while Instant::now() < end {
         let mut request = match make_request(&cfg, None, None, &vars) {
             Ok(request) => request,
@@ -1676,9 +1683,16 @@ async fn sse_worker(client: HttpClient, cfg: Arc<Config>, end: Instant) -> Worke
                         last = at;
                     }
                 }
-                _ => continue 'streams,
+                _ => break,
             }
         }
+        // Reconnect with exponential backoff so a refusing or flapping
+        // endpoint cannot spin the CPU.
+        let pause = backoff.min(end.saturating_duration_since(Instant::now()));
+        if !pause.is_zero() {
+            tokio::time::sleep(pause).await;
+        }
+        backoff = (backoff * 2).min(Duration::from_secs(5));
     }
     stats
 }

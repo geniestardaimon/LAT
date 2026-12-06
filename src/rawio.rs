@@ -6,6 +6,7 @@
 
 use std::io::Write as _;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,11 @@ use crate::metrics::WorkerStats;
 
 use crate::limits::MAX_HEAD_BYTES;
 use crate::limits::MAX_RESPONSE_BYTES;
+
+fn stopped(stop: &Option<Arc<AtomicBool>>) -> bool {
+    stop.as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
 
 pub struct Endpoint {
     pub addr: SocketAddr,
@@ -76,12 +82,20 @@ pub fn build(cfg: &Config) -> Result<Endpoint> {
     })
 }
 
-pub async fn worker(endpoint: Arc<Endpoint>, timeout: Duration, end: Instant) -> WorkerStats {
+pub async fn worker(
+    endpoint: Arc<Endpoint>,
+    timeout: Duration,
+    end: Instant,
+    stop: Option<Arc<AtomicBool>>,
+) -> WorkerStats {
     let mut stats = WorkerStats::new();
     let mut buffer: bytes::BytesMut = bytes::BytesMut::with_capacity(64 * 1024);
     let mut stream: Option<TcpStream> = None;
 
     while Instant::now() < end {
+        if stopped(&stop) {
+            break;
+        }
         let reused = stream.is_some();
         if stream.is_none() {
             let mut connected = None;
@@ -379,12 +393,20 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Runs the same hand-written HTTP/1.1 loop as [`worker`] but records full
 /// analytics: latency, time to first byte, status codes and byte counts.
-pub async fn worker_fast(endpoint: Arc<Endpoint>, timeout: Duration, end: Instant) -> WorkerStats {
+pub async fn worker_fast(
+    endpoint: Arc<Endpoint>,
+    timeout: Duration,
+    end: Instant,
+    stop: Option<Arc<AtomicBool>>,
+) -> WorkerStats {
     let mut stats = WorkerStats::new();
     let mut buffer = bytes::BytesMut::with_capacity(64 * 1024);
     let mut stream: Option<TcpStream> = None;
 
     while Instant::now() < end {
+        if stopped(&stop) {
+            break;
+        }
         let reused = stream.is_some();
         if stream.is_none() {
             match tokio::time::timeout(timeout, TcpStream::connect(endpoint.addr)).await {

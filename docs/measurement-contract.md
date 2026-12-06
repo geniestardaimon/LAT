@@ -98,7 +98,8 @@ Windows, Linux and macOS with `cargo deny check`.
 
 - Exit code 130 reports an operator interrupt (Ctrl-C) with a partial summary.
 - Exit code 64 reports a CLI usage error, distinct from a threshold breach (2).
-- queue_ms is published for schema compatibility but is always zero: the queue histogram was
+- queue_ms is deprecated and always zero; it is published for schema compatibility until the next
+  major version removes it. The queue histogram was
   removed, so closed-loop corrected latency equals request latency. Percentiles are
   interval-based in both modes.
 - Sharded runs merge interval histograms sample by sample; the timeline keeps one row per
