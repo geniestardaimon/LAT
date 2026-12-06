@@ -49,7 +49,7 @@ Options:
       --client-cert <PATH>         PEM client certificate for mutual TLS
       --client-key <PATH>          PEM private key for mutual TLS
       --cookie-jar                 Keep cookies set by the target for the rest of the run
-      --bearer <TOKEN>             Send an Authorization: Bearer <token> header
+      --bearer <TOKEN>             Send an Authorization header with a bearer token
       --basic <USER:PASS>          Send an Authorization: Basic header derived from USER:PASS
       --json <PATH>                Write the final report as JSON to this path ("-" for stdout)
       --junit <PATH>               Write a JUnit XML report (CI test results) to this path

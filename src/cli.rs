@@ -141,7 +141,7 @@ pub struct Cli {
     #[arg(long)]
     pub cookie_jar: bool,
 
-    /// Send an Authorization: Bearer <token> header.
+    /// Send an Authorization header with a bearer token.
     #[arg(long, value_name = "TOKEN", conflicts_with = "basic")]
     pub bearer: Option<String>,
 
