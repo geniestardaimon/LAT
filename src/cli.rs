@@ -32,6 +32,11 @@ pub struct Cli {
     #[arg(long, default_value_t = 64)]
     pub workers: usize,
 
+    /// Draw open-loop arrivals from a Poisson process (exponential gaps around
+    /// the target rate) instead of a fixed cadence. Requires -r/--rate.
+    #[arg(long)]
+    pub poisson: bool,
+
     /// Test duration, e.g. 10s, 500ms, 1m.
     #[arg(short = 'd', long, default_value = "10s", value_parser = parse_duration)]
     pub duration: Duration,

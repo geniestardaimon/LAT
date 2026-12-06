@@ -73,6 +73,9 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if cli.timeout == 0 {
         bail!("timeout must be at least 1 second");
     }
+    if cli.poisson && cli.rate.is_none() {
+        bail!("--poisson requires -r/--rate (closed-loop runs have no scheduled arrivals)");
+    }
     if cli.shards == 0 {
         bail!("--shards must be at least 1");
     }

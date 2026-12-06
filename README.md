@@ -157,6 +157,8 @@ outputs, limits). Unknown keys are ignored and `_comment` is free text.
 
 - HTTPS negotiates HTTP/2 or HTTP/1.1 through ALPN. `--http2` switches the client to
   HTTP/2-only mode and is required for cleartext h2c targets.
+- Under HTTP/2 the `-c` workers reuse a single connection and stream requests in parallel,
+  so `-c 64` multiplexes 64 streams without extra TCP or TLS handshakes.
 - `--proxy` accepts an `http://` CONNECT proxy. The proxy opens a tunnel to the target; TLS is
   still negotiated end to end with the target's certificate.
 - `--cookie-jar` keeps `Set-Cookie` name/value pairs and honours `Domain`, `Path` and `Secure`
@@ -206,6 +208,8 @@ origin; the file carries data only, never code.
 
 - In open mode (`--rate`) ramp stages use `rps`; in closed mode (`-c`) they use `concurrency`.
   Ramp duration replaces `-d`.
+- `--poisson` draws open-loop arrivals from an exponential distribution around the target
+  rate instead of a fixed cadence, so staged ramps produce bursty, realistic traffic.
 - `warmup` traffic is measured but excluded from the report; the timeline starts afterwards.
 - `{column}` placeholders are filled from the CSV feed, cycling rows per worker.
 - `think_time` is applied between requests in closed mode only; the open-loop feed owns pacing.

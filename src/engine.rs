@@ -407,6 +407,7 @@ pub struct Config {
     pub prometheus: Option<SocketAddr>,
     pub prometheus_token: Option<String>,
     pub raw: bool,
+    pub poisson: bool,
 }
 
 impl Config {
@@ -477,6 +478,7 @@ impl Config {
                     .filter(|token| !token.is_empty())
             }),
             raw: cli.raw,
+            poisson: cli.poisson && cli.rate.is_some(),
         })
     }
 
@@ -1405,6 +1407,20 @@ async fn open_worker(
     }
 }
 
+/// Draw the next gap in a Poisson process: the exponential distribution with
+/// the given mean, capped at ten intervals so a rare draw cannot stall a
+/// segment for long.
+fn poisson_gap(mean: f64, state: &mut u64) -> Duration {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    let unit = ((x >> 11) as f64 + 1.0) / 9_007_199_254_740_992.0;
+    let gap = (-unit.ln() * mean).min(mean * 10.0);
+    Duration::from_secs_f64(gap)
+}
+
 async fn feed_open_loop(
     tx: async_channel::Sender<Instant>,
     cfg: Arc<Config>,
@@ -1442,6 +1458,25 @@ async fn feed_open_loop(
 
     for (segment_start, segment_end, rate) in segments {
         if rate == 0 {
+            continue;
+        }
+        if cfg.poisson {
+            let mean = 1.0 / rate as f64;
+            let mut state = 0x9E37_79B9_7F4A_7C15u64;
+            let mut at = segment_start;
+            loop {
+                at += poisson_gap(mean, &mut state);
+                if at >= segment_end {
+                    break;
+                }
+                let now = Instant::now();
+                if now < at {
+                    tokio::time::sleep(at - now).await;
+                }
+                if tx.try_send(at).is_err() {
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             continue;
         }
         let window = segment_end
@@ -1482,9 +1517,28 @@ async fn feed_open_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_headers, parse_proxy, CookieJar, SET_COOKIE};
+    use super::{parse_headers, parse_proxy, poisson_gap, CookieJar, SET_COOKIE};
     use hyper::header::HeaderValue;
     use hyper::HeaderMap;
+
+    #[test]
+    fn poisson_gaps_average_the_target_rate() {
+        let mut state = 0x1234_5678_9ABC_DEF0u64;
+        let mean = 1.0 / 500.0;
+        let draws = 20_000;
+        let total: f64 = (0..draws)
+            .map(|_| poisson_gap(mean, &mut state).as_secs_f64())
+            .sum();
+        let observed = total / draws as f64;
+        assert!(
+            (observed - mean).abs() / mean < 0.05,
+            "observed mean {observed} is not within 5% of {mean}"
+        );
+        let capped = (0..10_000)
+            .map(|_| poisson_gap(0.2, &mut state).as_secs_f64())
+            .fold(0.0f64, f64::max);
+        assert!(capped <= 2.0 + 1e-9, "gap {capped} exceeded ten intervals");
+    }
 
     #[test]
     fn cookie_jar_round_trips_a_session_cookie() {

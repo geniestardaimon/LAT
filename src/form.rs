@@ -192,6 +192,7 @@ impl FormData {
             bearer: non_empty(&self.bearer),
             basic: non_empty(&self.basic),
             raw: false,
+            poisson: false,
             command: None,
         })
     }

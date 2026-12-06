@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1 - 2026-12-06
+
+- `--poisson` draws open-loop arrivals from an exponential distribution around the target
+  rate, so ramp stages emit bursty traffic instead of a perfectly even cadence. It requires
+  `-r/--rate` and is rejected for closed-loop runs.
+- Documented that HTTP/2 workers multiplex a single connection: `-c` sizes the stream count
+  without extra handshakes.
+- README notes both behaviours; the open-loop feed gained a unit test that checks the drawn
+  gaps average the configured rate and stay capped at ten intervals.
+
 ## 1.2.0 - 2026-12-06
 
 - `lat import har FILE [--out PATH] [--with-checks] [--keep-headers]` turns a recorded HAR

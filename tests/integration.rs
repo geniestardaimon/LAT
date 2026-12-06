@@ -119,6 +119,7 @@ fn config(addr: SocketAddr, mode: Mode) -> Config {
         prometheus: None,
         prometheus_token: None,
         raw: false,
+        poisson: false,
     }
 }
 
