@@ -1,35 +1,135 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="510" viewBox="0 0 920 510">
-<rect width="920" height="510" fill="#101418"/>
-<g font-family="Consolas, Menlo, monospace" font-size="15" fill="#d7dde3">
-<text x="12" y="24" xml:space="preserve">┌ session ─────────────────────────────────────────────────────────────────────────────────────────┐</text>
-<text x="12" y="40" xml:space="preserve">│LAT 1.1.0  authorized load analysis                                                             │</text>
-<text x="12" y="56" xml:space="preserve">│target http://127.0.0.1:8099/   |   open-loop, 500 rps, 64 workers   |   auto (ALPN-aware)        │</text>
-<text x="12" y="72" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
-<text x="12" y="88" xml:space="preserve">┌ live ────────────────────────────────────────────────────────────────────────────────────────────┐</text>
-<text x="12" y="104" xml:space="preserve">│    500.0 req/s          5000 completed         0 errors     250.0 KiB/s                          │</text>
-<text x="12" y="120" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
-<text x="12" y="136" xml:space="preserve">┌ latency (ms) ────────────────────────────────────────────────────────────────────────────────────┐</text>
-<text x="12" y="152" xml:space="preserve">│metric     p50        p90        p99        p99.9      min        mean       stdev      max       │</text>
-<text x="12" y="168" xml:space="preserve">│total      0.87       1.23       1.31       1.32       0.42       0.87       0.26       1.32      │</text>
-<text x="12" y="184" xml:space="preserve">│ttfb       0.43       0.61       0.66       0.66       0.21       0.43       0.13       0.66      │</text>
-<text x="12" y="200" xml:space="preserve">│corrected  8.87       9.23       9.31       9.32       8.42       8.87       0.26       9.32      │</text>
-<text x="12" y="216" xml:space="preserve">│                                                                                                  │</text>
-<text x="12" y="232" xml:space="preserve">│                                                                                                  │</text>
-<text x="12" y="248" xml:space="preserve">│                                                                                                  │</text>
-<text x="12" y="264" xml:space="preserve">│                                                                                                  │</text>
-<text x="12" y="280" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
-<text x="12" y="296" xml:space="preserve">┌ status codes ────────────────────────────────────────────────────────────────────────────────────┐</text>
-<text x="12" y="312" xml:space="preserve">│200 = 5000                                                                                        │</text>
-<text x="12" y="328" xml:space="preserve">│                                                                                                  │</text>
-<text x="12" y="344" xml:space="preserve">│                                                                                                  │</text>
-<text x="12" y="360" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
-<text x="12" y="376" xml:space="preserve">┌ progress ────────────────────────────────────────────────────────────────────────────────────────┐</text>
-<text x="12" y="392" xml:space="preserve">│█████████████████████████████████10.0s / 30.0s   remaining 20.0s                                  │</text>
-<text x="12" y="408" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
-<text x="12" y="424" xml:space="preserve">┌ trend (req/s) ───────────────────────────────────────────────────────────────────────────────────┐</text>
-<text x="12" y="440" xml:space="preserve">│▆▆▇▇▇▇██▇▇▇▇▆▆▅▅▅▄▄▄▄▄▅▅▅▆▆▇▇▇▇██▇▇▇▇▆▆▅▅▅▄▄▄▄▄▅▅▅▆▆▇▇▇▇██▇▇▇▇▆▆▅▅▅▄▄▄▄▄▅▅▅▆▆▇▇▇                  │</text>
-<text x="12" y="456" xml:space="preserve">│████████████████████████████████████████████████████████████████████████████████                  │</text>
-<text x="12" y="472" xml:space="preserve">│████████████████████████████████████████████████████████████████████████████████                  │</text>
-<text x="12" y="488" xml:space="preserve">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
-</g>
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="600" viewBox="0 0 920 600" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" font-size="15">
+<style>.fg{fill:#d7dde3}.dim{fill:#7c8894}.ok{fill:#7fd18a}.bar{fill:#4f9dd8}.track{fill:#232b33}</style>
+<rect width="920" height="600" fill="#101418"/>
+<rect x="12" y="12" width="896" height="72" rx="6" fill="#161b20" stroke="#2b333b"/>
+<text x="24" y="32" class="dim">session</text>
+<text x="24" y="44" class="fg">LAT 2.4.0  authorized load analysis</text>
+<text x="24" y="68" class="fg">target http://127.0.0.1:8099/  |  open-loop, 500 rps, 64 workers  |  auto (ALPN-aware)</text>
+<rect x="12" y="96" width="896" height="54" rx="6" fill="#161b20" stroke="#2b333b"/>
+<text x="24" y="116" class="dim">live</text>
+<text x="24" y="132" class="ok">500.0 req/s</text>
+<text x="150" y="132" class="fg">5000 completed</text>
+<text x="320" y="132" class="ok">0 errors</text>
+<text x="440" y="132" class="fg">250.0 KiB/s</text>
+<rect x="12" y="162" width="896" height="152" rx="6" fill="#161b20" stroke="#2b333b"/>
+<text x="24" y="182" class="dim">latency (ms)</text>
+<text x="24" y="196" class="dim">metric</text>
+<text x="140" y="196" class="dim">p50</text>
+<text x="220" y="196" class="dim">p90</text>
+<text x="300" y="196" class="dim">p99</text>
+<text x="384" y="196" class="dim">p99.9</text>
+<text x="472" y="196" class="dim">min</text>
+<text x="552" y="196" class="dim">mean</text>
+<text x="632" y="196" class="dim">stdev</text>
+<text x="716" y="196" class="dim">max</text>
+<text x="24" y="224">total</text>
+<text x="140" y="224">0.87</text>
+<text x="220" y="224">1.23</text>
+<text x="300" y="224">1.31</text>
+<text x="384" y="224">1.32</text>
+<text x="472" y="224">0.42</text>
+<text x="552" y="224">0.87</text>
+<text x="632" y="224">0.26</text>
+<text x="716" y="224">1.32</text>
+<text x="24" y="252">ttfb</text>
+<text x="140" y="252">0.43</text>
+<text x="220" y="252">0.61</text>
+<text x="300" y="252">0.66</text>
+<text x="384" y="252">0.66</text>
+<text x="472" y="252">0.21</text>
+<text x="552" y="252">0.43</text>
+<text x="632" y="252">0.13</text>
+<text x="716" y="252">0.66</text>
+<text x="24" y="280">corrected</text>
+<text x="140" y="280">8.87</text>
+<text x="220" y="280">9.23</text>
+<text x="300" y="280">9.31</text>
+<text x="384" y="280">9.32</text>
+<text x="472" y="280">8.42</text>
+<text x="552" y="280">8.87</text>
+<text x="632" y="280">0.26</text>
+<text x="716" y="280">9.32</text>
+<rect x="12" y="326" width="896" height="54" rx="6" fill="#161b20" stroke="#2b333b"/>
+<text x="24" y="346" class="dim">status codes</text>
+<text x="24" y="362" class="ok">200 = 5000</text>
+<rect x="12" y="392" width="896" height="54" rx="6" fill="#161b20" stroke="#2b333b"/>
+<text x="24" y="412" class="dim">progress</text>
+<rect x="24" y="410" width="264" height="12" rx="3" class="bar"/>
+<rect x="288" y="410" width="600" height="12" rx="3" class="track"/>
+<text x="24" y="438" class="fg">10.0s / 30.0s   remaining 20.0s</text>
+<rect x="12" y="458" width="896" height="130" rx="6" fill="#161b20" stroke="#2b333b"/>
+<text x="24" y="478" class="dim">trend (req/s)</text>
+<rect x="24.0" y="520.0" width="9.9" height="54.0" class="bar"/>
+<rect x="35.9" y="518.6" width="9.9" height="55.4" class="bar"/>
+<rect x="47.8" y="517.3" width="9.9" height="56.7" class="bar"/>
+<rect x="59.7" y="515.9" width="9.9" height="58.1" class="bar"/>
+<rect x="71.6" y="514.5" width="9.9" height="59.5" class="bar"/>
+<rect x="83.4" y="513.2" width="9.9" height="60.8" class="bar"/>
+<rect x="95.3" y="511.8" width="9.9" height="62.2" class="bar"/>
+<rect x="107.2" y="510.5" width="9.9" height="63.5" class="bar"/>
+<rect x="119.1" y="509.1" width="9.9" height="64.9" class="bar"/>
+<rect x="131.0" y="507.7" width="9.9" height="66.3" class="bar"/>
+<rect x="142.9" y="506.4" width="9.9" height="67.6" class="bar"/>
+<rect x="154.8" y="505.0" width="9.9" height="69.0" class="bar"/>
+<rect x="166.7" y="520.0" width="9.9" height="54.0" class="bar"/>
+<rect x="178.6" y="518.6" width="9.9" height="55.4" class="bar"/>
+<rect x="190.4" y="517.3" width="9.9" height="56.7" class="bar"/>
+<rect x="202.3" y="515.9" width="9.9" height="58.1" class="bar"/>
+<rect x="214.2" y="514.5" width="9.9" height="59.5" class="bar"/>
+<rect x="226.1" y="513.2" width="9.9" height="60.8" class="bar"/>
+<rect x="238.0" y="511.8" width="9.9" height="62.2" class="bar"/>
+<rect x="249.9" y="510.5" width="9.9" height="63.5" class="bar"/>
+<rect x="261.8" y="509.1" width="9.9" height="64.9" class="bar"/>
+<rect x="273.7" y="507.7" width="9.9" height="66.3" class="bar"/>
+<rect x="285.6" y="506.4" width="9.9" height="67.6" class="bar"/>
+<rect x="297.4" y="505.0" width="9.9" height="69.0" class="bar"/>
+<rect x="309.3" y="520.0" width="9.9" height="54.0" class="bar"/>
+<rect x="321.2" y="522.3" width="9.9" height="51.7" class="bar"/>
+<rect x="333.1" y="524.6" width="9.9" height="49.4" class="bar"/>
+<rect x="345.0" y="526.9" width="9.9" height="47.1" class="bar"/>
+<rect x="356.9" y="529.2" width="9.9" height="44.8" class="bar"/>
+<rect x="368.8" y="531.5" width="9.9" height="42.5" class="bar"/>
+<rect x="380.7" y="533.8" width="9.9" height="40.2" class="bar"/>
+<rect x="392.6" y="536.1" width="9.9" height="37.9" class="bar"/>
+<rect x="404.4" y="538.4" width="9.9" height="35.6" class="bar"/>
+<rect x="416.3" y="540.7" width="9.9" height="33.3" class="bar"/>
+<rect x="428.2" y="506.4" width="9.9" height="67.6" class="bar"/>
+<rect x="440.1" y="505.0" width="9.9" height="69.0" class="bar"/>
+<rect x="452.0" y="520.0" width="9.9" height="54.0" class="bar"/>
+<rect x="463.9" y="518.6" width="9.9" height="55.4" class="bar"/>
+<rect x="475.8" y="517.3" width="9.9" height="56.7" class="bar"/>
+<rect x="487.7" y="515.9" width="9.9" height="58.1" class="bar"/>
+<rect x="499.6" y="514.5" width="9.9" height="59.5" class="bar"/>
+<rect x="511.4" y="513.2" width="9.9" height="60.8" class="bar"/>
+<rect x="523.3" y="511.8" width="9.9" height="62.2" class="bar"/>
+<rect x="535.2" y="510.5" width="9.9" height="63.5" class="bar"/>
+<rect x="547.1" y="509.1" width="9.9" height="64.9" class="bar"/>
+<rect x="559.0" y="507.7" width="9.9" height="66.3" class="bar"/>
+<rect x="570.9" y="506.4" width="9.9" height="67.6" class="bar"/>
+<rect x="582.8" y="505.0" width="9.9" height="69.0" class="bar"/>
+<rect x="594.7" y="520.0" width="9.9" height="54.0" class="bar"/>
+<rect x="606.6" y="518.6" width="9.9" height="55.4" class="bar"/>
+<rect x="618.4" y="517.3" width="9.9" height="56.7" class="bar"/>
+<rect x="630.3" y="515.9" width="9.9" height="58.1" class="bar"/>
+<rect x="642.2" y="514.5" width="9.9" height="59.5" class="bar"/>
+<rect x="654.1" y="513.2" width="9.9" height="60.8" class="bar"/>
+<rect x="666.0" y="511.8" width="9.9" height="62.2" class="bar"/>
+<rect x="677.9" y="510.5" width="9.9" height="63.5" class="bar"/>
+<rect x="689.8" y="509.1" width="9.9" height="64.9" class="bar"/>
+<rect x="701.7" y="507.7" width="9.9" height="66.3" class="bar"/>
+<rect x="713.6" y="506.4" width="9.9" height="67.6" class="bar"/>
+<rect x="725.4" y="505.0" width="9.9" height="69.0" class="bar"/>
+<rect x="737.3" y="520.0" width="9.9" height="54.0" class="bar"/>
+<rect x="749.2" y="518.6" width="9.9" height="55.4" class="bar"/>
+<rect x="761.1" y="517.3" width="9.9" height="56.7" class="bar"/>
+<rect x="773.0" y="515.9" width="9.9" height="58.1" class="bar"/>
+<rect x="784.9" y="514.5" width="9.9" height="59.5" class="bar"/>
+<rect x="796.8" y="513.2" width="9.9" height="60.8" class="bar"/>
+<rect x="808.7" y="511.8" width="9.9" height="62.2" class="bar"/>
+<rect x="820.6" y="510.5" width="9.9" height="63.5" class="bar"/>
+<rect x="832.4" y="509.1" width="9.9" height="64.9" class="bar"/>
+<rect x="844.3" y="507.7" width="9.9" height="66.3" class="bar"/>
+<rect x="856.2" y="506.4" width="9.9" height="67.6" class="bar"/>
+<rect x="868.1" y="505.0" width="9.9" height="69.0" class="bar"/>
+<text x="806" y="484" class="dim">500 req/s</text>
 </svg>
