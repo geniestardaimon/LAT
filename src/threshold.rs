@@ -50,15 +50,17 @@ impl Meters {
 
     pub fn from_step(step: &crate::metrics::StepSummary) -> Self {
         let attempts = step.attempted.max(1) as f64;
-        let error_rate = step.errors as f64 * 100.0 / attempts;
+        let transport_error_rate = step.errors as f64 * 100.0 / attempts;
+        let http_error_rate = step.http_errors as f64 * 100.0 / attempts;
+        let error_rate = (step.errors + step.http_errors) as f64 * 100.0 / attempts;
         Self {
             p50: step.latency_ms.p50,
             p90: step.latency_ms.p90,
             p99: step.latency_ms.p99,
             p999: step.latency_ms.p999,
             error_rate,
-            transport_error_rate: error_rate,
-            http_error_rate: 0.0,
+            transport_error_rate,
+            http_error_rate,
             check_failure_rate: step.checks_failed as f64 * 100.0 / attempts,
         }
     }
@@ -297,6 +299,7 @@ mod tests {
             attempted: 10,
             completed: 10,
             errors: 1,
+            http_errors: 2,
             ok: 9,
             checks_failed: 2,
             bytes: 0,
@@ -313,15 +316,24 @@ mod tests {
                 "p99=100ms".to_owned(),
                 "check-failure-rate=10%".to_owned(),
                 "error-rate=20%".to_owned(),
+                "http-error-rate=15%".to_owned(),
+                "transport-error-rate=15%".to_owned(),
             ],
             &meters,
             10,
         )
         .unwrap();
-        assert_eq!(breaches.len(), 2);
+        assert_eq!(breaches.len(), 4);
         assert!(breaches.iter().any(|item| item.contains("p99")));
         assert!(breaches
             .iter()
             .any(|item| item.contains("check-failure-rate")));
+        assert!(breaches
+            .iter()
+            .any(|item| item.contains("error-rate") && !item.contains("http-")));
+        assert!(breaches.iter().any(|item| item.contains("http-error-rate")));
+        assert!(!breaches
+            .iter()
+            .any(|item| item.contains("transport-error-rate")));
     }
 }

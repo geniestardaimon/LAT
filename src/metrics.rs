@@ -253,6 +253,8 @@ pub struct StepSummary {
     pub attempted: u64,
     pub completed: u64,
     pub errors: u64,
+    #[serde(default)]
+    pub http_errors: u64,
     pub ok: u64,
     pub checks_failed: u64,
     pub bytes: u64,

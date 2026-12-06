@@ -20,6 +20,12 @@ pub struct ShardStats {
     pub attempted: u64,
     pub completed: u64,
     pub transport_errors: u64,
+    #[serde(default)]
+    pub http_errors: u64,
+    #[serde(default)]
+    pub server_errors: u64,
+    #[serde(default)]
+    pub checks_failed: u64,
     pub ok: u64,
     pub bytes: u64,
     pub latency: Vec<u8>,
@@ -36,6 +42,10 @@ pub struct ShardStep {
     pub attempted: u64,
     pub completed: u64,
     pub transport_errors: u64,
+    #[serde(default)]
+    pub http_errors: u64,
+    #[serde(default)]
+    pub checks_failed: u64,
     pub ok: u64,
     pub bytes: u64,
     pub latency: Vec<u8>,
@@ -90,6 +100,9 @@ impl ShardReport {
                 attempted: stats.attempted,
                 completed: stats.completed,
                 transport_errors: stats.transport_errors,
+                http_errors: stats.http_errors,
+                server_errors: stats.server_errors,
+                checks_failed: stats.checks_failed,
                 ok: stats.ok,
                 bytes: stats.bytes,
                 latency: encode(&stats.latency_us),
@@ -104,6 +117,8 @@ impl ShardReport {
                         attempted: step.attempted,
                         completed: step.completed,
                         transport_errors: step.transport_errors,
+                        http_errors: step.http_errors,
+                        checks_failed: step.checks_failed,
                         ok: step.ok,
                         bytes: step.bytes,
                         latency: encode(&step.latency_us),
@@ -157,6 +172,9 @@ pub fn merge(reports: &[ShardReport]) -> Result<Summary> {
         stats.transport_errors = stats
             .transport_errors
             .saturating_add(shard.transport_errors);
+        stats.http_errors = stats.http_errors.saturating_add(shard.http_errors);
+        stats.server_errors = stats.server_errors.saturating_add(shard.server_errors);
+        stats.checks_failed = stats.checks_failed.saturating_add(shard.checks_failed);
         stats.ok = stats.ok.saturating_add(shard.ok);
         stats.bytes = stats.bytes.saturating_add(shard.bytes);
         merge_hist(&mut stats.latency_us, &shard.latency)?;
@@ -184,6 +202,8 @@ pub fn merge(reports: &[ShardReport]) -> Result<Summary> {
             target.transport_errors = target
                 .transport_errors
                 .saturating_add(step.transport_errors);
+            target.http_errors = target.http_errors.saturating_add(step.http_errors);
+            target.checks_failed = target.checks_failed.saturating_add(step.checks_failed);
             target.ok = target.ok.saturating_add(step.ok);
             target.bytes = target.bytes.saturating_add(step.bytes);
             merge_hist(&mut target.latency_us, &step.latency)?;
@@ -231,6 +251,7 @@ pub fn merge(reports: &[ShardReport]) -> Result<Summary> {
             attempted: merged.attempted,
             completed: merged.completed,
             errors: merged.transport_errors,
+            http_errors: merged.http_errors,
             ok: merged.ok,
             checks_failed: merged.checks_failed,
             bytes: merged.bytes,

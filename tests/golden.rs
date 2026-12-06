@@ -25,6 +25,7 @@ fn fixture_summary() -> lat::metrics::Summary {
         attempted: 6,
         completed: 5,
         errors: 1,
+        http_errors: 0,
         ok: 5,
         checks_failed: 0,
         bytes: 10,

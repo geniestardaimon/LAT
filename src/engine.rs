@@ -1078,6 +1078,7 @@ fn step_summary(name: &str, stats: &WorkerStats, elapsed: Duration) -> StepSumma
         attempted: stats.attempted,
         completed: stats.completed,
         errors: stats.transport_errors,
+        http_errors: stats.http_errors,
         ok: stats.ok,
         checks_failed: stats.checks_failed,
         bytes: stats.bytes,
