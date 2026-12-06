@@ -61,6 +61,8 @@ pub struct RequestTemplate {
     pub expect: Option<crate::check::Compiler>,
     /// Raw threshold expressions evaluated against this step after the run.
     pub thresholds: Vec<String>,
+    /// Response values extracted into `${name}` variables for later steps.
+    pub captures: Vec<crate::capture::Capture>,
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +133,13 @@ impl Plan {
                 crate::threshold::parse(rule)
                     .with_context(|| format!("step {name} has an invalid threshold {rule:?}"))?;
             }
+            let mut captures = Vec::with_capacity(step.capture.len());
+            for (key, spec) in &step.capture {
+                captures.push(
+                    crate::capture::Capture::compile(key, spec)
+                        .with_context(|| format!("step {name} has an invalid capture {key:?}"))?,
+                );
+            }
             steps.push(RequestTemplate {
                 name,
                 method,
@@ -140,6 +149,7 @@ impl Plan {
                 weight,
                 expect,
                 thresholds: step.thresholds,
+                captures,
             });
         }
         let total_weight: u64 = steps
@@ -268,6 +278,8 @@ struct StepFile {
     expect: Option<crate::check::Expect>,
     #[serde(default)]
     thresholds: Vec<String>,
+    #[serde(default)]
+    capture: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -554,6 +566,22 @@ fn encode_component(value: &str) -> String {
         }
     }
     out
+}
+
+pub fn render_with(
+    template: &str,
+    row: Option<&BTreeMap<String, String>>,
+    vars: &crate::capture::Vars,
+) -> String {
+    render(&crate::capture::substitute(template, vars), row)
+}
+
+pub fn render_path_with(
+    template: &str,
+    row: Option<&BTreeMap<String, String>>,
+    vars: &crate::capture::Vars,
+) -> String {
+    render_path(&crate::capture::substitute(template, vars), row)
 }
 
 pub fn render_path(template: &str, row: Option<&BTreeMap<String, String>>) -> String {

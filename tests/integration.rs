@@ -15,6 +15,23 @@ use lat::guard;
 use lat::metrics::Summary;
 
 static COOKIE_HITS: AtomicUsize = AtomicUsize::new(0);
+static CAPTURE_HITS: AtomicUsize = AtomicUsize::new(0);
+
+async fn token() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        r#"{"token":"abc123"}"#,
+    )
+}
+
+async fn use_token(axum::extract::Path(token): axum::extract::Path<String>) -> StatusCode {
+    if token == "abc123" {
+        CAPTURE_HITS.fetch_add(1, Ordering::Relaxed);
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    }
+}
 
 async fn spawn_server() -> SocketAddr {
     let app = Router::new()
@@ -23,7 +40,9 @@ async fn spawn_server() -> SocketAddr {
         .route("/echo", post(echo))
         .route("/auth", get(auth))
         .route("/cookie", get(cookie))
-        .route("/item/{id}", get(item));
+        .route("/item/{id}", get(item))
+        .route("/token", get(token))
+        .route("/use/{token}", get(use_token));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -307,6 +326,52 @@ async fn scenario_runs_weighted_steps_and_renders_data() {
     );
     let last = summary.timeline.last().expect("timeline is empty");
     assert!(last.second > 0.9, "tail sample missing: {}", last.second);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn captures_variables_and_renders_them_in_later_steps() {
+    CAPTURE_HITS.store(0, Ordering::Relaxed);
+    let addr = spawn_server().await;
+    let dir = std::env::temp_dir().join(format!("lat-capture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let scenario = dir.join("scenario.json");
+    std::fs::write(
+        &scenario,
+        r#"{
+            "name": "chained",
+            "steps": [
+                {"name": "token", "path": "/token", "weight": 40,
+                 "expect": {"status": [200], "json": {"token": "abc123"}},
+                 "capture": {"id": "json:$.token"}},
+                {"name": "use", "path": "/use/${id}", "weight": 1,
+                 "expect": {"status": [200]}}
+            ]
+        }"#,
+    )
+    .unwrap();
+
+    let target_url = format!("http://{addr}/");
+    let cli = Cli::parse_from([
+        "lat",
+        &target_url,
+        "-c",
+        "8",
+        "-d",
+        "1s",
+        "--scenario",
+        scenario.to_str().unwrap(),
+    ]);
+    let target = guard::validate(&target_url).unwrap();
+    let cfg = Arc::new(Config::from_cli(&cli, &target).unwrap());
+    let summary = engine::run(cfg, Instant::now(), None).await.unwrap();
+
+    assert!(summary.steps[0].completed > 0, "token step never ran");
+    assert!(summary.steps[1].completed > 0, "chained step never ran");
+    assert!(
+        CAPTURE_HITS.load(Ordering::Relaxed) > 0,
+        "captured token was never used"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -100,7 +100,10 @@ impl Compiler {
     }
 }
 
-fn lookup<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+pub(crate) fn lookup<'a>(
+    value: &'a serde_json::Value,
+    path: &str,
+) -> Option<&'a serde_json::Value> {
     let trimmed = path.strip_prefix("$.").or_else(|| path.strip_prefix('$'));
     let rest = trimmed.unwrap_or(path).trim_start_matches('.');
     if rest.is_empty() {

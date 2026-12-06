@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.9 - 2026-12-06
+
+- Scenario steps accept a `capture` map that stores response values as `${name}` variables:
+  `json:<path>`, `regex:<pattern>` (first group) and `header:<name>`.
+- Captured variables expand in later step paths, bodies and headers, per worker, so a login
+  token can chain into authenticated requests.
+- A failed extraction counts as a check failure and therefore trips `check-failure-rate`
+  gates; example and rules documented in `docs/scenarios.md`.
+
 ## 1.1.8 - 2026-12-06
 
 - Scenario steps accept `expect` blocks: accepted status codes, `contains`, `regex` and JSON

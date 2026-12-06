@@ -42,6 +42,8 @@ authorized for automation), and every run is logged locally.
 - Threshold gates for CI: `--fail-on p99=500ms`, `--fail-on error-rate=1%` (exit code 2)
 - Response checks in scenarios (`expect`: status, contains, regex, JSON paths) with per-step
   thresholds and a JUnit XML report (`--junit`)
+- Variable capture in scenarios (`capture` + `${name}` chaining) so a login token can feed
+  authenticated steps
 - Text report, JSON report (`--json`), NDJSON event stream (`--ndjson`), HTML report (`--html`), append-only run log (`~/.lat/runs.log`)
 - Live Prometheus endpoint (`--prometheus 127.0.0.1:9100`) with counters and latency gauges
 - Baseline comparison against a previous JSON report (`--baseline run.json`)

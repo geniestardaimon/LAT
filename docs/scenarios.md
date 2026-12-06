@@ -81,3 +81,36 @@ lat https://staging.example.com/ --scenario catalog.json --fail-on check-failure
 `--junit PATH` writes a JUnit XML report (one test case per step plus a `thresholds` case) so
 CI systems can render the result without parsing JSON.
 
+## Variable capture
+
+A step can lift values out of a response and reuse them in later steps:
+
+```json
+{
+  "steps": [
+    {
+      "name": "login",
+      "path": "/login",
+      "method": "POST",
+      "body": "{\"user\":\"demo\",\"pass\":\"demo\"}",
+      "capture": { "token": "json:$.access_token", "session": "header:X-Session-Id" }
+    },
+    {
+      "name": "profile",
+      "path": "/me",
+      "headers": { "Authorization": "Bearer ${token}" },
+      "expect": { "status": [200], "json": { "$.user.name": "demo" } }
+    }
+  ]
+}
+```
+
+- `json:<path>` reads a JSON body path (`$.a.b.0`). Numbers and booleans are stored as text.
+- `regex:<pattern>` stores the first capture group (or the whole match when there is none).
+- `header:<name>` stores a response header value.
+
+Variables are per worker, survive for the rest of the run, and expand as `${name}` in paths,
+bodies and step headers. Unknown names are left untouched so a missing capture surfaces as a
+failed request instead of silently hitting the wrong URL. A capture that cannot be extracted
+counts as a check failure, so `check-failure-rate` gates catch broken chains.
+

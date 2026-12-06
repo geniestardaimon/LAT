@@ -720,13 +720,18 @@ fn make_request(
     cfg: &Config,
     step: Option<&RequestTemplate>,
     row: Option<&BTreeMap<String, String>>,
+    vars: &crate::capture::Vars,
 ) -> Result<Request<Full<Bytes>>> {
     let (method, uri, body) = match step {
         Some(step) => {
-            let uri = scenario::render_path(&step.uri, row);
+            let uri = scenario::render_path_with(&step.uri, row, vars);
             let base = url::Url::parse(&cfg.uri.to_string()).context("invalid target URI")?;
             scenario::validate_rendered(&uri, &base)?;
-            (step.method.clone(), uri, scenario::render(&step.body, row))
+            (
+                step.method.clone(),
+                uri,
+                scenario::render_with(&step.body, row, vars),
+            )
         }
         None => (
             cfg.method.clone(),
@@ -741,7 +746,7 @@ fn make_request(
     }
     if let Some(step) = step {
         for (name, value) in &step.headers {
-            builder = builder.header(name.as_str(), scenario::render(value, row));
+            builder = builder.header(name.as_str(), scenario::render_with(value, row, vars));
         }
     }
     if let Some(auth) = &cfg.auth {
@@ -779,10 +784,11 @@ async fn do_request(
     cfg: &Config,
     step: Option<&RequestTemplate>,
     row: Option<&BTreeMap<String, String>>,
+    vars: &mut crate::capture::Vars,
 ) -> Outcome {
     let started = Instant::now();
     let deadline = started + cfg.timeout;
-    let request = match make_request(cfg, step, row) {
+    let request = match make_request(cfg, step, row, vars) {
         Ok(request) => request,
         Err(_) => return Outcome::Failure,
     };
@@ -805,7 +811,14 @@ async fn do_request(
         return Outcome::Failure;
     }
     let expect = step.and_then(|step| step.expect.as_ref());
-    let capture = expect.map(|_| crate::check::CHECK_BODY_LIMIT);
+    let captures = step.map(|step| step.captures.as_slice()).unwrap_or(&[]);
+    let need_body = expect.is_some() || !captures.is_empty();
+    let capture = need_body.then_some(crate::check::CHECK_BODY_LIMIT);
+    let header_snapshot = if captures.is_empty() {
+        None
+    } else {
+        Some(response.headers().clone())
+    };
     match tokio::time::timeout(remaining, drain_body(response.into_body(), capture)).await {
         Ok(Ok((bytes, captured))) => {
             let latency = started.elapsed();
@@ -818,6 +831,27 @@ async fn do_request(
                         ttfb,
                         bytes,
                     };
+                }
+            }
+            if !captures.is_empty() {
+                let empty = hyper::HeaderMap::new();
+                let headers = header_snapshot.as_ref().unwrap_or(&empty);
+                let body = captured.as_deref().unwrap_or(&[]);
+                for capture in captures {
+                    match capture.extract(headers, body) {
+                        Ok(value) => {
+                            vars.insert(capture.name.clone(), value);
+                        }
+                        Err(reason) => {
+                            note_check_failure(step.map(|step| step.name.as_str()), &reason);
+                            return Outcome::CheckFailed {
+                                status: status.as_u16(),
+                                latency,
+                                ttfb,
+                                bytes,
+                            };
+                        }
+                    }
                 }
             }
             Outcome::Success {
@@ -1304,6 +1338,7 @@ async fn closed_worker(
     let plan = cfg.plan.clone();
     let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (index as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03);
     let mut data_index = 0usize;
+    let mut vars = crate::capture::Vars::new();
     let mut ready_at = Instant::now();
     while Instant::now() < end {
         if let Some(ramp) = plan.as_ref().and_then(|plan| plan.ramp.as_ref()) {
@@ -1325,7 +1360,7 @@ async fn closed_worker(
         }
         let request_started = Instant::now();
         let scheduler_delay = request_started.saturating_duration_since(ready_at);
-        let outcome = do_request(&client, &cfg, step, row).await;
+        let outcome = do_request(&client, &cfg, step, row, &mut vars).await;
         record(
             &stats,
             outcome,
@@ -1349,6 +1384,7 @@ async fn open_worker(
     let plan = cfg.plan.clone();
     let mut rng = 0x2545_F491_4F6C_DD1Du64;
     let mut data_index = 0usize;
+    let mut vars = crate::capture::Vars::new();
     while let Ok(scheduled) = rx.recv().await {
         let queue_delay = Instant::now().saturating_duration_since(scheduled);
         let step_index = plan.as_ref().map(|plan| plan.pick(&mut rng));
@@ -1357,7 +1393,7 @@ async fn open_worker(
             _ => None,
         };
         let row = plan.as_ref().and_then(|plan| plan.row(data_index));
-        let outcome = do_request(&client, &cfg, step, row).await;
+        let outcome = do_request(&client, &cfg, step, row, &mut vars).await;
         record(
             &stats,
             outcome,
