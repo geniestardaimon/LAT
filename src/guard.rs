@@ -62,6 +62,157 @@ fn validate_with(raw: &str, pinned: Option<Vec<SocketAddr>>) -> Result<Target> {
     })
 }
 
+/// Mutually exclusive flags, as one auditable table instead of scattered `if`s.
+///
+/// The third element is the guidance shown to the user.
+const EXCLUSIVE: &[(&str, &str, &str)] = &[
+    ("--fast", "--raw", "--fast and --raw are mutually exclusive"),
+    (
+        "--fast",
+        "--rate",
+        "--fast runs in closed-loop mode only; drop --rate",
+    ),
+    (
+        "--fast",
+        "--scenario",
+        "--fast does not support --scenario yet",
+    ),
+    ("--fast", "--proxy", "--fast does not support --proxy"),
+    (
+        "--fast",
+        "--http2",
+        "--fast speaks HTTP/1.1 only; drop --http2/--no-http2",
+    ),
+    ("--fast", "--tls", "--fast is limited to plain http targets"),
+    (
+        "--raw",
+        "--ws",
+        "--raw cannot be combined with --ws or --sse",
+    ),
+    (
+        "--raw",
+        "--sse",
+        "--raw cannot be combined with --ws or --sse",
+    ),
+    (
+        "--raw",
+        "--rate",
+        "--raw runs in closed-loop mode only; drop --rate",
+    ),
+    ("--raw", "--scenario", "--raw does not support --scenario"),
+    ("--raw", "--proxy", "--raw does not support --proxy"),
+    (
+        "--raw",
+        "--cookie-jar",
+        "--raw cannot maintain a cookie jar",
+    ),
+    (
+        "--raw",
+        "--http2",
+        "--raw speaks HTTP/1.1 only; drop --http2/--no-http2",
+    ),
+    ("--raw", "--tls", "--raw is limited to plain http targets"),
+    (
+        "--ws",
+        "--sse",
+        "--ws and --sse are separate modes; pick one",
+    ),
+    (
+        "--ws",
+        "--rate",
+        "--ws runs in closed-loop mode only; drop --rate",
+    ),
+    ("--ws", "--scenario", "--ws does not take scenario steps"),
+    (
+        "--sse",
+        "--rate",
+        "--sse runs in closed-loop mode only; drop --rate",
+    ),
+    ("--sse", "--scenario", "--sse does not take scenario steps"),
+    ("--slo", "--raw", "--slo cannot be combined with --raw"),
+    (
+        "--agents",
+        "--rate",
+        "--agents runs closed-loop; drop --rate",
+    ),
+    (
+        "--agents",
+        "--scenario",
+        "--agents does not support --scenario",
+    ),
+    (
+        "--agents",
+        "--raw",
+        "--agents cannot be combined with --raw, --ws or --sse",
+    ),
+    (
+        "--agents",
+        "--ws",
+        "--agents cannot be combined with --raw, --ws or --sse",
+    ),
+    (
+        "--agents",
+        "--sse",
+        "--agents cannot be combined with --raw, --ws or --sse",
+    ),
+    (
+        "--agents",
+        "--shards",
+        "--agents distributes the run; drop --shards",
+    ),
+    (
+        "--agents",
+        "--prometheus",
+        "--agents keeps metrics on the agents; drop --prometheus",
+    ),
+    (
+        "--agents",
+        "--slo",
+        "--agents does not support adaptive rate control",
+    ),
+];
+
+/// The flags that are switched on for this invocation.
+pub fn active_flags(cli: &Cli) -> Vec<&'static str> {
+    let mut active = Vec::new();
+    let mut push = |name: &'static str, on: bool| {
+        if on {
+            active.push(name);
+        }
+    };
+    push("--fast", cli.fast);
+    push("--raw", cli.raw);
+    push("--ws", cli.ws);
+    push("--sse", cli.sse);
+    push("--rate", cli.rate.is_some());
+    push("--scenario", cli.scenario.is_some());
+    push("--proxy", cli.proxy.is_some());
+    push("--cookie-jar", cli.cookie_jar);
+    push("--http2", cli.http2 || cli.no_http2);
+    push(
+        "--tls",
+        cli.insecure
+            || cli.ca_cert.is_some()
+            || cli.client_cert.is_some()
+            || cli.client_key.is_some(),
+    );
+    push("--slo", cli.slo.is_some());
+    push("--agents", cli.agents.is_some());
+    push("--shards", cli.shards > 1);
+    push("--prometheus", cli.prometheus.is_some());
+    active
+}
+
+fn check_exclusive(cli: &Cli) -> Result<()> {
+    let active = active_flags(cli);
+    for (left, right, message) in EXCLUSIVE {
+        if active.contains(left) && active.contains(right) {
+            bail!("{message}");
+        }
+    }
+    Ok(())
+}
+
 pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if cli.duration.is_zero() {
         bail!("duration must be greater than zero");
@@ -77,30 +228,7 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if Duration::from_secs(cli.timeout) > MAX_TIMEOUT {
         bail!("timeout must be at most {} seconds", MAX_TIMEOUT.as_secs());
     }
-    if cli.fast && cli.raw {
-        bail!("--fast and --raw are mutually exclusive");
-    }
-    if cli.fast {
-        if cli.rate.is_some() {
-            bail!("--fast runs in closed-loop mode only; drop --rate");
-        }
-        if cli.scenario.is_some() {
-            bail!("--fast does not support --scenario yet");
-        }
-        if cli.proxy.is_some() {
-            bail!("--fast does not support --proxy");
-        }
-        if cli.http2 || cli.no_http2 {
-            bail!("--fast speaks HTTP/1.1 only; drop --http2/--no-http2");
-        }
-        if cli.insecure
-            || cli.ca_cert.is_some()
-            || cli.client_cert.is_some()
-            || cli.client_key.is_some()
-        {
-            bail!("--fast is limited to plain http targets");
-        }
-    }
+    check_exclusive(cli)?;
     if cli.poisson && cli.rate.is_none() {
         bail!("--poisson requires -r/--rate (closed-loop runs have no scheduled arrivals)");
     }
@@ -119,27 +247,12 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
     if websocket && !cli.ws {
         bail!("ws:// targets require --ws");
     }
-    if cli.ws && cli.sse {
-        bail!("--ws and --sse are separate modes; pick one");
-    }
-    if (cli.ws || cli.sse) && cli.raw {
-        bail!("--raw cannot be combined with --ws or --sse");
-    }
-    if (cli.ws || cli.sse) && cli.rate.is_some() {
-        bail!("--ws and --sse run in closed-loop mode only; drop --rate");
-    }
-    if (cli.ws || cli.sse) && cli.scenario.is_some() {
-        bail!("--ws and --sse do not take scenario steps");
-    }
     if cli.sse && websocket {
         bail!("--sse needs an http:// or https:// target");
     }
     if cli.slo.is_some() {
         if cli.rate.is_none() {
             bail!("--slo requires -r/--rate as the starting point");
-        }
-        if cli.raw {
-            bail!("--slo cannot be combined with --raw");
         }
         if cli.rate_min.is_some_and(|min| min <= 0.0) {
             bail!("--rate-min must be greater than zero");
@@ -151,24 +264,6 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
         }
     }
     if cli.agents.is_some() {
-        if cli.rate.is_some() {
-            bail!("--agents runs closed-loop; drop --rate");
-        }
-        if cli.scenario.is_some() {
-            bail!("--agents does not support --scenario");
-        }
-        if cli.raw || cli.ws || cli.sse {
-            bail!("--agents cannot be combined with --raw, --ws or --sse");
-        }
-        if cli.shards > 1 {
-            bail!("--agents distributes the run; drop --shards");
-        }
-        if cli.prometheus.is_some() {
-            bail!("--agents keeps metrics on the agents; drop --prometheus");
-        }
-        if cli.slo.is_some() {
-            bail!("--agents does not support adaptive rate control");
-        }
         if cli.agent_token.is_none()
             && std::env::var("LAT_AGENT_TOKEN")
                 .map(|token| token.is_empty())
@@ -388,6 +483,37 @@ fn is_link_local_v6(ip: Ipv6Addr) -> bool {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn every_exclusive_rule_is_reachable() {
+        let names: Vec<&str> = EXCLUSIVE.iter().flat_map(|(a, b, _)| [*a, *b]).collect();
+        for name in &names {
+            assert!(
+                matches!(
+                    *name,
+                    "--fast"
+                        | "--raw"
+                        | "--ws"
+                        | "--sse"
+                        | "--rate"
+                        | "--scenario"
+                        | "--proxy"
+                        | "--cookie-jar"
+                        | "--http2"
+                        | "--tls"
+                        | "--slo"
+                        | "--agents"
+                        | "--shards"
+                        | "--prometheus"
+                ),
+                "unknown flag in the conflict table: {name}"
+            );
+        }
+        let mut cli = Cli::parse_from(["lat", "http://127.0.0.1/", "--raw", "-r", "10"]);
+        assert!(enforce_caps(&cli).is_err());
+        cli.raw = false;
+        assert!(enforce_caps(&cli).is_ok());
+    }
 
     #[test]
     fn loopback_is_local() {
