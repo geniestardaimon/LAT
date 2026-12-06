@@ -18,6 +18,7 @@ pub struct WorkerStats {
     pub http_errors: u64,
     pub server_errors: u64,
     pub ok: u64,
+    pub checks_failed: u64,
     pub bytes: u64,
     pub latency_us: Histogram<u64>,
     pub ttfb_us: Histogram<u64>,
@@ -41,6 +42,7 @@ impl WorkerStats {
             http_errors: 0,
             server_errors: 0,
             ok: 0,
+            checks_failed: 0,
             bytes: 0,
             latency_us: new_hist(),
             ttfb_us: new_hist(),
@@ -80,6 +82,20 @@ impl WorkerStats {
         self.transport_errors += 1;
     }
 
+    /// The request completed, but the step's `expect` rules rejected the response.
+    pub fn record_check_failure(
+        &mut self,
+        status: u16,
+        latency: Duration,
+        ttfb: Duration,
+        bytes: u64,
+        corrected: Duration,
+        queue: Duration,
+    ) {
+        self.record_success(status, latency, ttfb, bytes, corrected, queue);
+        self.checks_failed += 1;
+    }
+
     pub fn record_raw_success(&mut self, status: u16, latency: Duration, bytes: u64) {
         self.attempted += 1;
         self.completed += 1;
@@ -117,6 +133,7 @@ impl WorkerStats {
         self.http_errors += other.http_errors;
         self.server_errors += other.server_errors;
         self.ok += other.ok;
+        self.checks_failed += other.checks_failed;
         self.bytes += other.bytes;
         let _ = self.latency_us.add(&other.latency_us);
         let _ = self.ttfb_us.add(&other.ttfb_us);
@@ -226,6 +243,7 @@ pub struct StepSummary {
     pub completed: u64,
     pub errors: u64,
     pub ok: u64,
+    pub checks_failed: u64,
     pub bytes: u64,
     pub rps: f64,
     pub latency_ms: Percentiles,
@@ -262,6 +280,7 @@ pub struct Summary {
     pub corrected_ms: Percentiles,
     pub queue_ms: Percentiles,
     pub status_codes: BTreeMap<String, u64>,
+    pub checks_failed: u64,
     pub timeline: Vec<Sample>,
     pub steps: Vec<StepSummary>,
 }
@@ -276,6 +295,14 @@ impl Summary {
             0.0
         } else {
             (self.transport_errors + self.http_errors) as f64 * 100.0 / self.attempted as f64
+        }
+    }
+
+    pub fn check_failure_rate_percent(&self) -> f64 {
+        if self.attempted == 0 {
+            0.0
+        } else {
+            self.checks_failed as f64 * 100.0 / self.attempted as f64
         }
     }
 
@@ -321,6 +348,7 @@ pub fn summarize(stats: WorkerStats, elapsed: Duration, dropped: u64) -> Summary
         corrected_ms: Percentiles::from_hist_us(&stats.corrected_us),
         queue_ms: Percentiles::from_hist_us(&stats.queue_us),
         status_codes,
+        checks_failed: stats.checks_failed,
         timeline: Vec::new(),
         steps: Vec::new(),
     }

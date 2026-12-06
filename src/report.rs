@@ -42,6 +42,13 @@ pub fn print_text(target: &Target, cfg: &Config, summary: &Summary) {
         summary.transport_error_rate_percent(),
         summary.http_error_rate_percent()
     );
+    if summary.checks_failed > 0 {
+        println!(
+            "checks      {} failed ({:.2}%)",
+            summary.checks_failed,
+            summary.check_failure_rate_percent()
+        );
+    }
     println!("rate        {:.1} req/s", summary.rps);
     println!("throughput  {}", throughput_label(summary.throughput_mib_s));
     if summary.dropped > 0 {
@@ -237,6 +244,191 @@ pub fn write_json(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
             .with_context(|| format!("could not write the JSON report to {path}"))?;
     }
     Ok(())
+}
+
+pub fn write_junit(
+    path: &str,
+    summary: &Summary,
+    global: &[String],
+    per_step: &[(String, Vec<String>)],
+) -> Result<()> {
+    let mut cases = String::new();
+    let mut failures = 0usize;
+    for step in &summary.steps {
+        let mut reasons: Vec<String> = per_step
+            .iter()
+            .filter(|(name, _)| name == &step.name)
+            .flat_map(|(_, rules)| rules.clone())
+            .collect();
+        if step.checks_failed > 0 {
+            reasons.push(format!("{} check failures", step.checks_failed));
+        }
+        if step.errors > 0 {
+            reasons.push(format!("{} transport/timeout errors", step.errors));
+        }
+        if reasons.is_empty() {
+            cases.push_str(&format!(
+                "    <testcase classname=\"step\" name=\"{}\" time=\"{:.3}\"/>\n",
+                esc(&step.name),
+                summary.elapsed_s
+            ));
+        } else {
+            failures += 1;
+            let message = esc(&reasons.join("; "));
+            let body = reasons.join("\n");
+            cases.push_str(&format!(
+                "    <testcase classname=\"step\" name=\"{}\" time=\"{:.3}\">\n      <failure message=\"{message}\">{}</failure>\n    </testcase>\n",
+                esc(&step.name),
+                summary.elapsed_s,
+                esc(&body)
+            ));
+        }
+    }
+
+    let threshold_failed = !global.is_empty();
+    if threshold_failed {
+        failures += 1;
+    }
+    if threshold_failed {
+        let message = esc(&global.join("; "));
+        cases.push_str(&format!(
+            "    <testcase classname=\"thresholds\" name=\"thresholds\" time=\"{:.3}\">\n      <failure message=\"{message}\">{}</failure>\n    </testcase>\n",
+            summary.elapsed_s,
+            esc(&global.join("\n"))
+        ));
+    } else {
+        cases.push_str(&format!(
+            "    <testcase classname=\"thresholds\" name=\"thresholds\" time=\"{:.3}\"/>\n",
+            summary.elapsed_s
+        ));
+    }
+
+    let tests = summary.steps.len() + 1;
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"lat\" tests=\"{tests}\" failures=\"{failures}\" time=\"{:.3}\">\n  <testsuite name=\"lat\" tests=\"{tests}\" failures=\"{failures}\" errors=\"0\" time=\"{:.3}\">\n{cases}  </testsuite>\n</testsuites>\n",
+        summary.elapsed_s, summary.elapsed_s
+    );
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            create_dir_all(parent)?;
+        }
+    }
+    crate::paths::write_private(std::path::Path::new(path), xml.as_bytes())
+        .with_context(|| format!("could not write the JUnit report to {path}"))?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub tool: String,
+    pub version: String,
+    pub rps: f64,
+    pub p50: f64,
+    pub p99: f64,
+    pub p999: f64,
+    pub error_rate: f64,
+    pub checks_failed: f64,
+}
+
+pub fn read_snapshot(path: &str) -> Result<Snapshot> {
+    const MAX_REPORT_BYTES: u64 = 32 * 1024 * 1024;
+    let raw = crate::paths::read_limited(std::path::Path::new(path), MAX_REPORT_BYTES)
+        .with_context(|| format!("could not read the report {path}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&raw).with_context(|| format!("report {path} is not valid JSON"))?;
+    let summary = value
+        .get("summary")
+        .ok_or_else(|| anyhow::anyhow!("report {path} has no summary object"))?;
+    let number = |key: &str| summary.get(key).and_then(serde_json::Value::as_f64);
+    let nested = |outer: &str, inner: &str| {
+        summary
+            .get(outer)
+            .and_then(|value| value.get(inner))
+            .and_then(serde_json::Value::as_f64)
+    };
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned()
+    };
+    Ok(Snapshot {
+        tool: text("tool"),
+        version: text("version"),
+        rps: number("rps").unwrap_or(0.0),
+        p50: nested("latency_ms", "p50").unwrap_or(0.0),
+        p99: nested("latency_ms", "p99").unwrap_or(0.0),
+        p999: nested("latency_ms", "p99_9")
+            .or_else(|| nested("latency_ms", "p999"))
+            .unwrap_or(0.0),
+        error_rate: number("error_rate").unwrap_or_else(|| {
+            let attempted = number("attempted").unwrap_or(0.0);
+            let errors =
+                number("transport_errors").unwrap_or(0.0) + number("http_errors").unwrap_or(0.0);
+            if attempted > 0.0 {
+                errors * 100.0 / attempted
+            } else {
+                0.0
+            }
+        }),
+        checks_failed: number("checks_failed").unwrap_or(0.0),
+    })
+}
+
+pub fn compare_reports(base: &str, current: &str, tolerance: f64) -> Result<(Vec<String>, bool)> {
+    let old = read_snapshot(base)?;
+    let new = read_snapshot(current)?;
+    let mut lines = vec![format!(
+        "compare     {base} ({} {}) -> {current} ({} {})",
+        old.tool, old.version, new.tool, new.version
+    )];
+    let mut regressed = false;
+    let mut row = |label: &str, before: f64, after: f64, unit: &str, worse_is_higher: bool| {
+        let change = if before.abs() < f64::EPSILON {
+            if after.abs() < f64::EPSILON {
+                0.0
+            } else {
+                f64::INFINITY
+            }
+        } else {
+            (after - before) / before * 100.0
+        };
+        let bad = if !change.is_finite() {
+            after.abs() > f64::EPSILON
+        } else if worse_is_higher {
+            change > tolerance
+        } else {
+            change < -tolerance
+        };
+        if bad {
+            regressed = true;
+        }
+        lines.push(format!(
+            "{label:<12}{before:>10.3}{unit} -> {after:>10.3}{unit}  {:>7}  {}",
+            if change.is_finite() {
+                format!("{change:+.1}%")
+            } else {
+                "n/a".to_owned()
+            },
+            if bad { "REGRESSION" } else { "ok" }
+        ));
+    };
+    row("rps", old.rps, new.rps, "", false);
+    row("p50", old.p50, new.p50, "ms", true);
+    row("p99", old.p99, new.p99, "ms", true);
+    row("p99.9", old.p999, new.p999, "ms", true);
+    row("error-rate", old.error_rate, new.error_rate, "%", true);
+    row("checks", old.checks_failed, new.checks_failed, "", true);
+    lines.push(format!(
+        "tolerance   {tolerance:.1}%  ({})",
+        if regressed {
+            "regression"
+        } else {
+            "within budget"
+        }
+    ));
+    Ok((lines, regressed))
 }
 
 pub fn write_csv(path: &str, summary: &Summary) -> Result<()> {

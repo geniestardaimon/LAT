@@ -40,6 +40,8 @@ authorized for automation), and every run is logged locally.
 - Profiles (`~/.lat/profiles.json`) and a per-run archive (`~/.lat/runs/`) with history and
   rerun screens; authorization and cookie headers are never written to profiles
 - Threshold gates for CI: `--fail-on p99=500ms`, `--fail-on error-rate=1%` (exit code 2)
+- Response checks in scenarios (`expect`: status, contains, regex, JSON paths) with per-step
+  thresholds and a JUnit XML report (`--junit`)
 - Text report, JSON report (`--json`), NDJSON event stream (`--ndjson`), HTML report (`--html`), append-only run log (`~/.lat/runs.log`)
 - Live Prometheus endpoint (`--prometheus 127.0.0.1:9100`) with counters and latency gauges
 - Baseline comparison against a previous JSON report (`--baseline run.json`)
@@ -108,6 +110,13 @@ lat http://127.0.0.1:8080/ --rate 200 -d 1m \
 
 # compare against the previous baseline
 lat http://127.0.0.1:8080/ --rate 200 -d 1m --json after.json --baseline before.json
+
+# regression gate between two saved reports (exit 2 on a regression)
+lat compare before.json after.json --tolerance 5
+
+# CI evidence with response checks: exit 2 on a check failure
+lat http://127.0.0.1:8080/ --scenario catalog.json --fail-on check-failure-rate=0% \
+  --json run.json --junit junit.xml
 
 # authenticated run with a session cookie
 lat https://staging.example.com/ --bearer "$TOKEN" --cookie-jar -c 20 -d 1m
@@ -276,6 +285,7 @@ coordinated omission hiding slow responses during overload.
 | `--prometheus-token TOKEN` | Require an `Authorization: Bearer` token on `/metrics` |
 | `--acknowledge-risk` | Required when `--unlimited` is combined with `--assume-authorized` |
 | `--baseline PATH` | Deltas for rps, p50, p99 and errors against an earlier JSON report |
+| `--junit PATH` | JUnit XML report with one test case per step plus a thresholds case |
 | `--completions SHELL` / `--man` | Shell completions and a roff man page on stdout |
 
 The manifest hash covers target, mode, method, duration, timeout, header names, body size,

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -14,6 +14,10 @@ pub struct Cli {
     /// Target URL (http or https); omit it (or pass "tui") to open the interactive setup.
     /// Local addresses run directly; public hosts need confirmation.
     pub target: Option<String>,
+
+    /// Run a companion command instead of a load test.
+    #[command(subcommand)]
+    pub command: Option<Command>,
 
     /// Closed-loop mode: number of concurrent connections.
     #[arg(short = 'c', long, default_value_t = 10)]
@@ -103,6 +107,10 @@ pub struct Cli {
     #[arg(long, value_name = "PATH")]
     pub json: Option<String>,
 
+    /// Write a JUnit XML report (CI test results) to this path.
+    #[arg(long, value_name = "PATH")]
+    pub junit: Option<String>,
+
     /// Write the one-second timeline as CSV to this path.
     #[arg(long, value_name = "PATH")]
     pub csv: Option<String>,
@@ -181,4 +189,18 @@ pub struct Cli {
 
 fn parse_duration(raw: &str) -> Result<Duration, String> {
     crate::timefmt::parse(raw)
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Compare two JSON reports and flag regressions.
+    Compare {
+        /// Baseline report (the older run).
+        base: PathBuf,
+        /// Current report (the newer run).
+        current: PathBuf,
+        /// Allowed regression per metric, in percent.
+        #[arg(long, default_value_t = 5.0)]
+        tolerance: f64,
+    },
 }

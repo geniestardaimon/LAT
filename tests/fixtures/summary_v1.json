@@ -53,6 +53,7 @@
   "status_codes": {
     "200": 5
   },
+  "checks_failed": 0,
   "timeline": [
     {
       "second": 1.0,
@@ -72,6 +73,7 @@
       "completed": 5,
       "errors": 1,
       "ok": 5,
+      "checks_failed": 0,
       "bytes": 10,
       "rps": 0.5,
       "latency_ms": {

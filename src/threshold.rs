@@ -11,6 +11,7 @@ pub enum Metric {
     ErrorRate,
     TransportErrorRate,
     HttpErrorRate,
+    CheckFailureRate,
 }
 
 #[derive(Debug, Clone)]
@@ -20,17 +21,65 @@ pub struct Check {
     pub raw: String,
 }
 
-impl Check {
-    pub fn actual(&self, summary: &Summary) -> f64 {
-        match self.metric {
-            Metric::P50 => summary.latency_ms.p50,
-            Metric::P90 => summary.latency_ms.p90,
-            Metric::P99 => summary.latency_ms.p99,
-            Metric::P999 => summary.latency_ms.p999,
-            Metric::ErrorRate => summary.error_rate_percent(),
-            Metric::TransportErrorRate => summary.transport_error_rate_percent(),
-            Metric::HttpErrorRate => summary.http_error_rate_percent(),
+/// Metric values a threshold can be evaluated against.
+#[derive(Debug, Clone, Copy)]
+pub struct Meters {
+    pub p50: f64,
+    pub p90: f64,
+    pub p99: f64,
+    pub p999: f64,
+    pub error_rate: f64,
+    pub transport_error_rate: f64,
+    pub http_error_rate: f64,
+    pub check_failure_rate: f64,
+}
+
+impl Meters {
+    pub fn from_summary(summary: &Summary) -> Self {
+        Self {
+            p50: summary.latency_ms.p50,
+            p90: summary.latency_ms.p90,
+            p99: summary.latency_ms.p99,
+            p999: summary.latency_ms.p999,
+            error_rate: summary.error_rate_percent(),
+            transport_error_rate: summary.transport_error_rate_percent(),
+            http_error_rate: summary.http_error_rate_percent(),
+            check_failure_rate: summary.check_failure_rate_percent(),
         }
+    }
+
+    pub fn from_step(step: &crate::metrics::StepSummary) -> Self {
+        let attempts = step.attempted.max(1) as f64;
+        let error_rate = step.errors as f64 * 100.0 / attempts;
+        Self {
+            p50: step.latency_ms.p50,
+            p90: step.latency_ms.p90,
+            p99: step.latency_ms.p99,
+            p999: step.latency_ms.p999,
+            error_rate,
+            transport_error_rate: error_rate,
+            http_error_rate: 0.0,
+            check_failure_rate: step.checks_failed as f64 * 100.0 / attempts,
+        }
+    }
+}
+
+impl Check {
+    fn actual_meters(&self, meters: &Meters) -> f64 {
+        match self.metric {
+            Metric::P50 => meters.p50,
+            Metric::P90 => meters.p90,
+            Metric::P99 => meters.p99,
+            Metric::P999 => meters.p999,
+            Metric::ErrorRate => meters.error_rate,
+            Metric::TransportErrorRate => meters.transport_error_rate,
+            Metric::HttpErrorRate => meters.http_error_rate,
+            Metric::CheckFailureRate => meters.check_failure_rate,
+        }
+    }
+
+    pub fn actual(&self, summary: &Summary) -> f64 {
+        self.actual_meters(&Meters::from_summary(summary))
     }
 
     pub fn label(&self) -> &'static str {
@@ -42,32 +91,47 @@ impl Check {
             Metric::ErrorRate => "error-rate",
             Metric::TransportErrorRate => "transport-error-rate",
             Metric::HttpErrorRate => "http-error-rate",
+            Metric::CheckFailureRate => "check-failure-rate",
         }
     }
 
     pub fn unit(&self) -> &'static str {
         match self.metric {
-            Metric::ErrorRate | Metric::TransportErrorRate | Metric::HttpErrorRate => "%",
+            Metric::ErrorRate
+            | Metric::TransportErrorRate
+            | Metric::HttpErrorRate
+            | Metric::CheckFailureRate => "%",
             _ => "ms",
         }
     }
 
     pub fn breached(&self, summary: &Summary) -> bool {
+        self.breached_meters(&Meters::from_summary(summary), summary.completed)
+    }
+
+    pub fn breached_meters(&self, meters: &Meters, completed: u64) -> bool {
         let rate_metric = matches!(
             self.metric,
-            Metric::ErrorRate | Metric::TransportErrorRate | Metric::HttpErrorRate
+            Metric::ErrorRate
+                | Metric::TransportErrorRate
+                | Metric::HttpErrorRate
+                | Metric::CheckFailureRate
         );
-        if !rate_metric && summary.completed == 0 {
+        if !rate_metric && completed == 0 {
             return true;
         }
-        self.actual(summary) > self.limit
+        self.actual_meters(meters) > self.limit
     }
 
     pub fn describe(&self, summary: &Summary) -> String {
+        self.describe_meters(&Meters::from_summary(summary))
+    }
+
+    pub fn describe_meters(&self, meters: &Meters) -> String {
         format!(
             "{} {:.2} {} exceeds the {:.2} {} limit",
             self.label(),
-            self.actual(summary),
+            self.actual_meters(meters),
             self.unit(),
             self.limit,
             self.unit()
@@ -87,15 +151,19 @@ pub fn parse(raw: &str) -> Result<Check> {
         "error-rate" | "error_rate" | "errors" => Metric::ErrorRate,
         "transport-error-rate" | "transport_error_rate" => Metric::TransportErrorRate,
         "http-error-rate" | "http_error_rate" => Metric::HttpErrorRate,
+        "check-failure-rate" | "check_failure_rate" | "checks" => Metric::CheckFailureRate,
         other => {
-            bail!("unknown metric '{other}' in --fail-on; use p50, p90, p99, p99.9, error-rate, transport-error-rate or http-error-rate")
+            bail!("unknown metric '{other}' in --fail-on; use p50, p90, p99, p99.9, error-rate, transport-error-rate, http-error-rate or check-failure-rate")
         }
     };
 
     let value = value.trim();
     let rate_metric = matches!(
         metric,
-        Metric::ErrorRate | Metric::TransportErrorRate | Metric::HttpErrorRate
+        Metric::ErrorRate
+            | Metric::TransportErrorRate
+            | Metric::HttpErrorRate
+            | Metric::CheckFailureRate
     );
     let limit = if rate_metric {
         let percent = value
@@ -137,6 +205,18 @@ pub fn evaluate(checks: &[Check], summary: &Summary) -> Vec<String> {
         .filter(|check| check.breached(summary))
         .map(|check| check.describe(summary))
         .collect()
+}
+
+/// Evaluate threshold expressions against a single scenario step.
+pub fn evaluate_rules(rules: &[String], meters: &Meters, completed: u64) -> Result<Vec<String>> {
+    let mut breaches = Vec::new();
+    for rule in rules {
+        let check = parse(rule)?;
+        if check.breached_meters(meters, completed) {
+            breaches.push(check.describe_meters(meters));
+        }
+    }
+    Ok(breaches)
 }
 
 #[cfg(test)]
@@ -208,5 +288,40 @@ mod tests {
 
         let empty = Summary::empty();
         assert!(parse("p99=1ms").unwrap().breached(&empty));
+    }
+
+    #[test]
+    fn evaluates_rules_against_a_step() {
+        let step = crate::metrics::StepSummary {
+            name: "home".to_owned(),
+            attempted: 10,
+            completed: 10,
+            errors: 1,
+            ok: 9,
+            checks_failed: 2,
+            bytes: 0,
+            rps: 1.0,
+            latency_ms: crate::metrics::Percentiles {
+                p99: 200.0,
+                ..crate::metrics::Percentiles::default()
+            },
+            ttfb_ms: crate::metrics::Percentiles::default(),
+        };
+        let meters = Meters::from_step(&step);
+        let breaches = evaluate_rules(
+            &[
+                "p99=100ms".to_owned(),
+                "check-failure-rate=10%".to_owned(),
+                "error-rate=20%".to_owned(),
+            ],
+            &meters,
+            10,
+        )
+        .unwrap();
+        assert_eq!(breaches.len(), 2);
+        assert!(breaches.iter().any(|item| item.contains("p99")));
+        assert!(breaches
+            .iter()
+            .any(|item| item.contains("check-failure-rate")));
     }
 }

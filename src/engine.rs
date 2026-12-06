@@ -764,6 +764,13 @@ enum Outcome {
         ttfb: Duration,
         bytes: u64,
     },
+    /// The exchange completed but the step's `expect` rules rejected the response.
+    CheckFailed {
+        status: u16,
+        latency: Duration,
+        ttfb: Duration,
+        bytes: u64,
+    },
     Failure,
 }
 
@@ -797,26 +804,65 @@ async fn do_request(
     if remaining.is_zero() {
         return Outcome::Failure;
     }
-    match tokio::time::timeout(remaining, drain_body(response.into_body())).await {
-        Ok(Ok(bytes)) => Outcome::Success {
-            status: status.as_u16(),
-            latency: started.elapsed(),
-            ttfb,
-            bytes,
-        },
+    let expect = step.and_then(|step| step.expect.as_ref());
+    let capture = expect.map(|_| crate::check::CHECK_BODY_LIMIT);
+    match tokio::time::timeout(remaining, drain_body(response.into_body(), capture)).await {
+        Ok(Ok((bytes, captured))) => {
+            let latency = started.elapsed();
+            if let (Some(expect), Some(body)) = (expect, captured.as_deref()) {
+                if let Err(reason) = expect.check(status.as_u16(), body) {
+                    note_check_failure(step.map(|step| step.name.as_str()), &reason);
+                    return Outcome::CheckFailed {
+                        status: status.as_u16(),
+                        latency,
+                        ttfb,
+                        bytes,
+                    };
+                }
+            }
+            Outcome::Success {
+                status: status.as_u16(),
+                latency,
+                ttfb,
+                bytes,
+            }
+        }
         _ => Outcome::Failure,
     }
 }
 
-async fn drain_body(mut body: Incoming) -> Result<u64, hyper::Error> {
+/// Report the first few validation failures without flooding stderr.
+fn note_check_failure(step: Option<&str>, reason: &anyhow::Error) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REPORTED: AtomicUsize = AtomicUsize::new(0);
+    let seen = REPORTED.fetch_add(1, Ordering::Relaxed);
+    if seen < 3 {
+        let step = step.unwrap_or("request");
+        eprintln!("lat: check failed on {step}: {reason:#}");
+    }
+}
+
+async fn drain_body(
+    mut body: Incoming,
+    capture: Option<usize>,
+) -> Result<(u64, Option<Vec<u8>>), hyper::Error> {
     let mut bytes = 0u64;
+    let mut kept: Option<Vec<u8>> = capture.map(|_| Vec::new());
+    let limit = capture.unwrap_or(0);
     while let Some(frame) = body.frame().await {
         let frame = frame?;
         if let Some(data) = frame.data_ref() {
             bytes += data.len() as u64;
+            if let Some(buffer) = kept.as_mut() {
+                let room = limit.saturating_sub(buffer.len());
+                if room > 0 {
+                    let take = room.min(data.len());
+                    buffer.extend_from_slice(&data[..take]);
+                }
+            }
         }
     }
-    Ok(bytes)
+    Ok((bytes, kept))
 }
 
 fn record(
@@ -832,20 +878,23 @@ fn record(
     let mut state = state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let failed_check = matches!(outcome, Outcome::CheckFailed { .. });
     match outcome {
         Outcome::Success {
             status,
             latency,
             ttfb,
             bytes,
+        }
+        | Outcome::CheckFailed {
+            status,
+            latency,
+            ttfb,
+            bytes,
         } => {
             let corrected = latency + queue_delay;
-            state
-                .stats
-                .record_success(status, latency, ttfb, bytes, corrected, queue_delay);
-            state.window.record_success(latency, corrected, queue_delay);
-            if let Some(index) = step {
-                state.steps.entry(index).or_default().record_success(
+            if failed_check {
+                state.stats.record_check_failure(
                     status,
                     latency,
                     ttfb,
@@ -853,6 +902,26 @@ fn record(
                     corrected,
                     queue_delay,
                 );
+            } else {
+                state
+                    .stats
+                    .record_success(status, latency, ttfb, bytes, corrected, queue_delay);
+            }
+            state.window.record_success(latency, corrected, queue_delay);
+            if let Some(index) = step {
+                let entry = state.steps.entry(index).or_default();
+                if failed_check {
+                    entry.record_check_failure(
+                        status,
+                        latency,
+                        ttfb,
+                        bytes,
+                        corrected,
+                        queue_delay,
+                    );
+                } else {
+                    entry.record_success(status, latency, ttfb, bytes, corrected, queue_delay);
+                }
             }
         }
         Outcome::Failure => {
@@ -892,6 +961,7 @@ fn step_summary(name: &str, stats: &WorkerStats, elapsed: Duration) -> StepSumma
         completed: stats.completed,
         errors: stats.transport_errors,
         ok: stats.ok,
+        checks_failed: stats.checks_failed,
         bytes: stats.bytes,
         rps: stats.completed as f64 / seconds,
         latency_ms: Percentiles::from_hist_us(&stats.latency_us),

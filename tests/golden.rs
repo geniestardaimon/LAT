@@ -26,6 +26,7 @@ fn fixture_summary() -> lat::metrics::Summary {
         completed: 5,
         errors: 1,
         ok: 5,
+        checks_failed: 0,
         bytes: 10,
         rps: 0.5,
         latency_ms: Percentiles {

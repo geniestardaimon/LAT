@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.8 - 2026-12-06
+
+- Scenario steps accept `expect` blocks: accepted status codes, `contains`, `regex` and JSON
+  path/value pairs. Mismatches are counted as check failures; only the first 1 MiB of a body
+  is captured and only for steps that declare expectations.
+- New `check-failure-rate` threshold (global `--fail-on` and per-step), plus per-step
+  `thresholds` inside a scenario that are evaluated after the run and exit with code 2.
+- `--junit PATH` writes a JUnit XML report: one test case per step plus a `thresholds` case,
+  with failures for breached rules, check failures and transport errors.
+- `lat compare BASE.json CURRENT.json [--tolerance 5]` diffs two reports (rps, p50, p99,
+  p99.9, error rate, check failures) and exits with code 2 on a regression.
+- The text report prints a `checks` line when a step rejected responses; JSON reports carry
+  `checks_failed` per run and per step.
+
 ## 1.1.7 - 2026-12-06
 
 - New `--raw` mode: hand-written HTTP/1.1 keep-alive transport that skips per-request

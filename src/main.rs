@@ -64,6 +64,28 @@ async fn run() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if let Some(command) = cli.command.take() {
+        match command {
+            lat::cli::Command::Compare {
+                base,
+                current,
+                tolerance,
+            } => {
+                let base = base.to_string_lossy().into_owned();
+                let current = current.to_string_lossy().into_owned();
+                let (lines, regressed) = report::compare_reports(&base, &current, tolerance)?;
+                for line in lines {
+                    println!("{line}");
+                }
+                return Ok(if regressed {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::SUCCESS
+                });
+            }
+        }
+    }
+
     let checks = threshold::parse_all(&cli.fail_on)?;
 
     if let Some(total) = cli.shard_total {
@@ -145,6 +167,8 @@ async fn run() -> Result<ExitCode> {
 
     record_run(&cli, &target, &cfg, &summary);
     report::print_text(&target, &cfg, &summary);
+    let breaches = threshold::evaluate(&checks, &summary);
+    let step_breaches = evaluate_step_thresholds(&cfg, &summary)?;
     if let Some(path) = cli.baseline.as_deref() {
         for line in report::compare_baseline(path, &summary)? {
             println!("{line}");
@@ -153,6 +177,9 @@ async fn run() -> Result<ExitCode> {
     if let Some(path) = cli.json.as_deref() {
         report::write_json(path, &target, &cfg, &summary)?;
     }
+    if let Some(path) = cli.junit.as_deref() {
+        report::write_junit(path, &summary, &breaches, &step_breaches)?;
+    }
     if let Some(path) = cli.csv.as_deref() {
         report::write_csv(path, &summary)?;
     }
@@ -160,11 +187,45 @@ async fn run() -> Result<ExitCode> {
         report::write_html(path, &target, &cfg, &summary)?;
     }
     let _ = report::log_run_end(&target, &summary);
+    for breach in &breaches {
+        eprintln!("lat: threshold breach: {breach}");
+    }
+    for (step, rules) in &step_breaches {
+        for rule in rules {
+            eprintln!("lat: step {step} threshold breach: {rule}");
+        }
+    }
     if interrupted {
         Ok(ExitCode::from(130))
+    } else if breaches.is_empty() && step_breaches.is_empty() {
+        Ok(ExitCode::SUCCESS)
     } else {
-        Ok(report_breaches(&checks, &summary))
+        Ok(ExitCode::from(2))
     }
+}
+
+fn evaluate_step_thresholds(
+    cfg: &engine::Config,
+    summary: &lat::metrics::Summary,
+) -> Result<Vec<(String, Vec<String>)>> {
+    let Some(plan) = cfg.plan.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let mut breaches = Vec::new();
+    for (index, step) in plan.steps.iter().enumerate() {
+        if step.thresholds.is_empty() {
+            continue;
+        }
+        let Some(step_summary) = summary.steps.get(index) else {
+            continue;
+        };
+        let meters = threshold::Meters::from_step(step_summary);
+        let rules = threshold::evaluate_rules(&step.thresholds, &meters, step_summary.completed)?;
+        if !rules.is_empty() {
+            breaches.push((step.name.clone(), rules));
+        }
+    }
+    Ok(breaches)
 }
 
 fn report_breaches(checks: &[threshold::Check], summary: &lat::metrics::Summary) -> ExitCode {

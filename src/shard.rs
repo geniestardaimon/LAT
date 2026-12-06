@@ -232,6 +232,7 @@ pub fn merge(reports: &[ShardReport]) -> Result<Summary> {
             completed: merged.completed,
             errors: merged.transport_errors,
             ok: merged.ok,
+            checks_failed: merged.checks_failed,
             bytes: merged.bytes,
             rps: merged.completed as f64 / elapsed_s.max(1e-9),
             latency_ms: Percentiles::from_hist_us(&merged.latency_us),

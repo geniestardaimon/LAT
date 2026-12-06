@@ -57,6 +57,10 @@ pub struct RequestTemplate {
     pub headers: Vec<(String, String)>,
     pub body: String,
     pub weight: u32,
+    /// Compiled response expectations (None means "accept anything").
+    pub expect: Option<crate::check::Compiler>,
+    /// Raw threshold expressions evaluated against this step after the run.
+    pub thresholds: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +119,18 @@ impl Plan {
                 .name
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or_else(|| format!("step-{}", index + 1));
+            let expect = match step.expect {
+                Some(expect) if !expect.is_empty() => Some(
+                    expect
+                        .compile()
+                        .with_context(|| format!("step {name} has an invalid expect block"))?,
+                ),
+                _ => None,
+            };
+            for rule in &step.thresholds {
+                crate::threshold::parse(rule)
+                    .with_context(|| format!("step {name} has an invalid threshold {rule:?}"))?;
+            }
             steps.push(RequestTemplate {
                 name,
                 method,
@@ -122,6 +138,8 @@ impl Plan {
                 headers: step.headers.into_iter().collect(),
                 body: step.body.unwrap_or_default(),
                 weight,
+                expect,
+                thresholds: step.thresholds,
             });
         }
         let total_weight: u64 = steps
@@ -246,6 +264,10 @@ struct StepFile {
     body: Option<String>,
     #[serde(default)]
     weight: Option<u32>,
+    #[serde(default)]
+    expect: Option<crate::check::Expect>,
+    #[serde(default)]
+    thresholds: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -493,6 +515,31 @@ mod tests {
         let file = scenario(
             r#"{"ramp": [{"duration": "1s", "concurrency": 5}], "steps": [{"path": "/"}]}"#,
         );
+        assert!(Plan::build(file, std::path::Path::new("."), &target(), &cli(true)).is_err());
+    }
+
+    #[test]
+    fn compiles_expectations_and_step_thresholds() {
+        let file = scenario(
+            r#"{
+                "steps": [
+                    {
+                        "name": "login",
+                        "path": "/",
+                        "expect": {"status": [200], "contains": "ok"},
+                        "thresholds": ["p99=500ms", "check-failure-rate=1%"]
+                    }
+                ]
+            }"#,
+        );
+        let plan = Plan::build(file, std::path::Path::new("."), &target(), &cli(true)).unwrap();
+        assert!(plan.steps[0].expect.is_some());
+        assert_eq!(plan.steps[0].thresholds.len(), 2);
+
+        let file = scenario(r#"{"steps": [{"path": "/", "expect": {"regex": "("}}]}"#);
+        assert!(Plan::build(file, std::path::Path::new("."), &target(), &cli(true)).is_err());
+
+        let file = scenario(r#"{"steps": [{"path": "/", "thresholds": ["bogus=1"]}]}"#);
         assert!(Plan::build(file, std::path::Path::new("."), &target(), &cli(true)).is_err());
     }
 }

@@ -162,6 +162,7 @@ impl FormData {
             body: (!self.body.is_empty()).then(|| self.body.clone()),
             timeout: self.timeout_s,
             json: non_empty(&self.json_path),
+            junit: None,
             csv: non_empty(&self.csv_path),
             ndjson: None,
             html: non_empty(&self.html_path),
@@ -191,6 +192,7 @@ impl FormData {
             bearer: non_empty(&self.bearer),
             basic: non_empty(&self.basic),
             raw: false,
+            command: None,
         })
     }
 

@@ -39,3 +39,45 @@ lat https://staging.example.com/ --scenario catalog-closed.json -d 1m --no-tui
 ```
 
 Per-step results appear in the text report and in the JSON `steps` array.
+
+## Response expectations
+
+A step may validate every response it receives. When `expect` is present the response body is
+captured (first 1 MiB) and checked; a mismatch is counted as a **check failure** — the request
+keeps its latency and status, but the run exits with code 2 once `check-failure-rate` or a
+step threshold is breached.
+
+```json
+{
+  "name": "login",
+  "method": "POST",
+  "path": "/login",
+  "body": "{\"user\":\"demo\"}",
+  "expect": {
+    "status": [200, 201],
+    "contains": "\"token\"",
+    "regex": "\"token\":\"[A-Za-z0-9._-]+\"",
+    "json": { "$.ok": "true", "$.user.name": "demo" }
+  },
+  "thresholds": ["p99=250ms", "check-failure-rate=0%"]
+}
+```
+
+- `status` — accepted codes; empty means any.
+- `contains` — the body must contain this literal text.
+- `regex` — the body must match this regular expression.
+- `json` — path/value pairs; `$.a.b.0` walks objects and arrays, values compare as strings.
+- `thresholds` — per-step `--fail-on` expressions (`p50`, `p90`, `p99`, `p99.9`,
+  `error-rate`, `transport-error-rate`, `http-error-rate`, `check-failure-rate`). Breaches are
+  reported per step and exit with code 2.
+
+Global gates accept `check-failure-rate` as well:
+
+```powershell
+lat https://staging.example.com/ --scenario catalog.json --fail-on check-failure-rate=0.5% \
+  --json run.json --junit junit.xml
+```
+
+`--junit PATH` writes a JUnit XML report (one test case per step plus a `thresholds` case) so
+CI systems can render the result without parsing JSON.
+
