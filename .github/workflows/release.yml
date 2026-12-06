@@ -127,12 +127,16 @@ jobs:
         run: |
           cargo build --locked --profile dist --bin lat
           version="${TAG#v}"
+          name="lat-${version}-x86_64-unknown-linux-gnu-debug"
           mkdir -p dist
-          tar -czf "dist/lat-${version}-x86_64-unknown-linux-gnu-debug.tar.gz" -C target/dist lat
+          tar -czf "dist/${name}.tar.gz" -C target/dist lat
+          ( cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256" )
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: debug-symbols
-          path: dist/*-debug.tar.gz
+          path: |
+            dist/*-debug.tar.gz
+            dist/*-debug.tar.gz.sha256
           if-no-files-found: error
 
   publish:

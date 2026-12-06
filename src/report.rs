@@ -72,11 +72,11 @@ pub fn print_text(target: &Target, cfg: &Config, summary: &Summary) {
             ttfb.p50, ttfb.p90, ttfb.p99, ttfb.p999
         );
     }
-    if summary.queue_ms.p50 > 0.0 {
+    if summary.corrected_ms.p50 > 0.0 {
         let corrected = &summary.corrected_ms;
         println!(
-            "corrected   p50 {:.2}  p90 {:.2}  p99 {:.2}  p99.9 {:.2}   (queue wait p50 {:.2} ms)",
-            corrected.p50, corrected.p90, corrected.p99, corrected.p999, summary.queue_ms.p50
+            "corrected   p50 {:.2}  p90 {:.2}  p99 {:.2}  p99.9 {:.2}",
+            corrected.p50, corrected.p90, corrected.p99, corrected.p999
         );
     }
     if !summary.status_codes.is_empty() {
@@ -541,12 +541,7 @@ pub fn write_html(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
     html.push_str("</div>\n");
 
     html.push_str("<h2>Latency</h2>\n<table>\n<thead><tr><th>series</th><th>p50</th><th>p90</th><th>p99</th><th>p99.9</th><th>min</th><th>mean</th><th>max</th></tr></thead>\n<tbody>\n");
-    for (label, series) in [
-        ("total", latency),
-        ("ttfb", ttfb),
-        ("corrected", corrected),
-        ("queue", &summary.queue_ms),
-    ] {
+    for (label, series) in [("total", latency), ("ttfb", ttfb), ("corrected", corrected)] {
         html.push_str(&format!(
             "<tr><td>{label}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td></tr>\n",
             series.p50, series.p90, series.p99, series.p999, series.min, series.mean, series.max

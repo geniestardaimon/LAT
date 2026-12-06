@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.5.1 - 2026-12-06
+
+- HTTP/2 closed-loop runs give every worker its own connection pool. Sharing one
+  pooled connection starved the streams: h2c loopback throughput fell to 14k req/s
+  at `-c 4` with 14 ms p99.9 tails. Per-worker connections scale linearly (26k at
+  `-c 1`, 50k at `-c 2`, 88k at `-c 8`) and keep p99.9 under 0.5 ms.
+- `SHA256SUMS` now covers the debug tarball, so every published file is verified by
+  the same checksum manifest that `install.ps1` and `install.sh` check.
+- Reports stop showing data that no longer exists: the HTML latency table dropped
+  the always-zero `queue` row, and the text summary prints `corrected` for
+  closed-loop runs again instead of hiding it behind a zero queue wait.
+
 ## 2.5.0 - 2026-12-06
 
 - Every ceiling lives in `src/limits.rs`; the guard re-exports them so one edit

@@ -1364,8 +1364,16 @@ pub async fn run_data(
     match cfg.mode {
         Mode::Closed { .. } => {
             for (index, stats) in workers.iter().enumerate() {
+                // Under HTTP/2 the pool would collapse every worker onto one
+                // connection; give each worker its own pool so `-c` keeps
+                // meaning "connections" and streams never starve each other.
+                let worker_client = if cfg.http2_only {
+                    build_client(&cfg)?
+                } else {
+                    client.clone()
+                };
                 workers_group.push(tokio::spawn(closed_worker(
-                    client.clone(),
+                    worker_client,
                     cfg.clone(),
                     end,
                     measure_start,

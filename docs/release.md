@@ -41,7 +41,9 @@ A/B median improves and p99 does not regress.
 The published archives are stripped. A separate
 `lat-<version>-x86_64-unknown-linux-gnu-debug.tar.gz` is built from the `dist`
 profile (same optimisations, symbols and line tables kept) and attached to every
-release. Use it to symbolize a crash report or a `perf`/`samply` profile:
+release. Its SHA-256 line is part of `SHA256SUMS`, so the debug tarball is covered
+by the same checksum and attestation check as the platform archives. Use it to
+symbolize a crash report or a `perf`/`samply` profile:
 
 ```
 tar -xzf lat-<version>-x86_64-unknown-linux-gnu-debug.tar.gz

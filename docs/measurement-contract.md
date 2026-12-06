@@ -98,8 +98,9 @@ Windows, Linux and macOS with `cargo deny check`.
 
 - Exit code 130 reports an operator interrupt (Ctrl-C) with a partial summary.
 - Exit code 64 reports a CLI usage error, distinct from a threshold breach (2).
-- queue_ms is the coordinated-omission delay in open-loop runs and the scheduler delay in
-  closed-loop runs. Percentiles are interval-based in both modes.
+- queue_ms is published for schema compatibility but is always zero: the queue histogram was
+  removed, so closed-loop corrected latency equals request latency. Percentiles are
+  interval-based in both modes.
 - Sharded runs merge interval histograms sample by sample; the timeline keeps one row per
   second of the slowest shard.
 - Timeline `errors` counts transport failures in that interval, matching rps and percentiles.
