@@ -52,6 +52,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: taiki-e/install-action@50b1c06afc143b6c47652b3d2ecfb4d7f3989154
+        with:
+          tool: cargo-deny
       - name: Deny vulnerable and non-permissive dependencies
         run: cargo deny check
 
@@ -59,12 +61,15 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
-      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998
+      - uses: taiki-e/install-action@50b1c06afc143b6c47652b3d2ecfb4d7f3989154
+        with:
+          tool: cargo-audit
+      - name: Audit the locked dependency graph
+        run: cargo audit --file Cargo.lock
 
   docs:
     runs-on: ubuntu-latest
