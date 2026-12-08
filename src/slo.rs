@@ -194,7 +194,9 @@ pub async fn control(
         rate.store((current * 1000.0).round() as u64, Ordering::Relaxed);
         cooldown_until = now + ADJUST_PERIOD;
     }
-    eprintln!("lat: adaptive rate settled at {current:.0} req/s (peak {peak:.0})");
+    if !crate::engine::quiet() {
+        eprintln!("lat: adaptive rate settled at {current:.0} req/s (peak {peak:.0})");
+    }
 }
 
 #[cfg(test)]

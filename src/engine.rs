@@ -4,12 +4,24 @@ use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+
+/// Suppresses worker diagnostics while the TUI owns the terminal; ratatui
+/// restores the screen, but a stray line still corrupts the frame and scrollback.
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+pub fn set_quiet(quiet: bool) {
+    QUIET.store(quiet, Ordering::Relaxed);
+}
+
+pub(crate) fn quiet() -> bool {
+    QUIET.load(Ordering::Relaxed)
+}
 use base64::Engine as _;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -664,7 +676,10 @@ fn parse_headers(raw: &[String]) -> Result<Vec<(String, String)>> {
         if name.is_empty() {
             bail!("invalid header: empty name");
         }
-        headers.push((name.to_owned(), value.trim().to_owned()));
+        // Drop exactly the single optional space after the colon; do not
+        // rewrite the value itself.
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        headers.push((name.to_owned(), value.to_owned()));
     }
     Ok(headers)
 }
@@ -1029,7 +1044,9 @@ fn note_check_failure(step: Option<&str>, reason: &anyhow::Error) {
     let seen = REPORTED.fetch_add(1, Ordering::Relaxed);
     if seen < 3 {
         let step = step.unwrap_or("request");
-        eprintln!("lat: check failed on {step}: {reason:#}");
+        if !quiet() {
+            eprintln!("lat: check failed on {step}: {reason:#}");
+        }
     }
 }
 
@@ -2103,6 +2120,12 @@ async fn feed_open_loop(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parse_headers_keeps_the_value_after_the_separator() {
+        let headers = parse_headers(&["X-Test:  a b ".to_owned()]).unwrap();
+        assert_eq!(headers, vec![("X-Test".to_owned(), " a b ".to_owned())]);
+    }
+
     use super::{parse_headers, parse_proxy, poisson_gap, CookieJar, SET_COOKIE};
     use hyper::header::HeaderValue;
     use hyper::HeaderMap;

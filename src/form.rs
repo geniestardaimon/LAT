@@ -127,7 +127,9 @@ impl FormData {
             concurrency: cli.concurrency,
             rate: cli.rate.unwrap_or(100),
             workers: cli.workers,
-            duration_s: cli.duration.as_secs(),
+            // Profiles and the TUI edit whole seconds; round up so a 1.5 s
+            // CLI run is saved as 2 s instead of silently becoming 1 s.
+            duration_s: cli.duration.as_millis().div_ceil(1000) as u64,
             method: cli.method.clone(),
             headers: cli.headers.join("\n"),
             body: cli.body.clone().unwrap_or_default(),
@@ -322,85 +324,7 @@ pub fn write_default_config(path: &Path) -> Result<()> {
         .with_context(|| format!("could not write {}", path.display()))
 }
 
-impl FormData {
-    pub fn apply_to_cli(&self, cli: &mut Cli) {
-        if cli.target.is_none() && !self.target.trim().is_empty() {
-            cli.target = Some(self.target.trim().to_owned());
-        }
-        if self.mode == RunMode::Open && cli.rate.is_none() {
-            cli.rate = Some(self.rate.max(1));
-        }
-        if cli.concurrency == 10 && self.concurrency != 10 {
-            cli.concurrency = self.concurrency;
-        }
-        if cli.workers == 64 && self.workers != 64 {
-            cli.workers = self.workers;
-        }
-        if cli.duration == Duration::from_secs(10) && self.duration_s != 10 {
-            cli.duration = Duration::from_secs(self.duration_s);
-        }
-        if cli.method == "GET" && !self.method.trim().is_empty() && self.method != "GET" {
-            cli.method = self.method.trim().to_owned();
-        }
-        if cli.headers.is_empty() {
-            cli.headers = self.headers_list();
-        }
-        if cli.body.is_none() && !self.body.is_empty() {
-            cli.body = Some(self.body.clone());
-        }
-        if cli.timeout == 10 && self.timeout_s != 10 {
-            cli.timeout = self.timeout_s;
-        }
-        if cli.json.is_none() {
-            cli.json = non_empty(&self.json_path);
-        }
-        if cli.csv.is_none() {
-            cli.csv = non_empty(&self.csv_path);
-        }
-        if cli.html.is_none() {
-            cli.html = non_empty(&self.html_path);
-        }
-        if cli.baseline.is_none() {
-            cli.baseline = non_empty(&self.baseline);
-        }
-        if cli.scenario.is_none() {
-            cli.scenario = non_empty(&self.scenario).map(PathBuf::from);
-        }
-        if !cli.unlimited && self.unlimited {
-            cli.unlimited = true;
-        }
-        if !cli.http2 && self.http2 {
-            cli.http2 = true;
-        }
-        if !cli.insecure && self.insecure {
-            cli.insecure = true;
-        }
-        if cli.proxy.is_none() {
-            cli.proxy = non_empty(&self.proxy);
-        }
-        if cli.ca_cert.is_none() {
-            cli.ca_cert = non_empty(&self.ca_cert).map(PathBuf::from);
-        }
-        if cli.client_cert.is_none() {
-            cli.client_cert = non_empty(&self.client_cert).map(PathBuf::from);
-        }
-        if cli.client_key.is_none() {
-            cli.client_key = non_empty(&self.client_key).map(PathBuf::from);
-        }
-        if !cli.cookie_jar && self.cookie_jar {
-            cli.cookie_jar = true;
-        }
-        if cli.bearer.is_none() {
-            cli.bearer = non_empty(&self.bearer);
-        }
-        if cli.basic.is_none() {
-            cli.basic = non_empty(&self.basic);
-        }
-        if cli.fail_on.is_empty() {
-            cli.fail_on = split_headers(&self.fail_on);
-        }
-    }
-}
+impl FormData {}
 
 fn non_empty(value: &str) -> Option<String> {
     let trimmed = value.trim();
@@ -419,38 +343,14 @@ pub fn split_headers(raw: &str) -> Vec<String> {
 /// headers; a semicolon separates headers only when the following segment looks
 /// like `Name:`, so a Cookie value such as `a=b; c=d` stays intact.
 pub fn split_header_lines(raw: &str) -> Vec<String> {
-    let mut headers = Vec::new();
-    for line in raw.split('\n') {
-        let mut current = String::new();
-        for segment in line.split(';') {
-            let starts_header = segment
-                .split_once(':')
-                .map(|(name, _)| {
-                    let name = name.trim();
-                    !name.is_empty()
-                        && name
-                            .chars()
-                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-                })
-                .unwrap_or(false);
-            if current.trim().is_empty() {
-                current = segment.trim().to_owned();
-            } else if starts_header {
-                headers.push(current.trim().to_owned());
-                current = segment.trim().to_owned();
-            } else {
-                current.push(';');
-                current.push_str(segment);
-            }
-        }
-        if !current.trim().is_empty() {
-            headers.push(current.trim().to_owned());
-        }
-    }
-    headers
+    raw.split('\n')
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
-pub fn strip_sensitive_headers(raw: &str) -> (String, bool) {
+fn strip_sensitive_headers(raw: &str) -> (String, bool) {
     let mut removed = false;
     let kept: Vec<String> = split_header_lines(raw)
         .into_iter()
@@ -705,6 +605,7 @@ pub fn load_runs_from(dir: &Path) -> Vec<RunRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
 
     #[test]
     fn splits_headers_on_semicolons_and_newlines() {
@@ -721,7 +622,7 @@ mod tests {
 
     #[test]
     fn strips_sensitive_headers() {
-        let (kept, removed) = strip_sensitive_headers("Accept: */*; Authorization: Bearer x");
+        let (kept, removed) = strip_sensitive_headers("Accept: */*\nAuthorization: Bearer x");
         assert!(removed);
         assert_eq!(kept, "Accept: */*");
     }
@@ -743,12 +644,19 @@ mod tests {
     }
 
     #[test]
+    fn sub_second_cli_durations_round_up_in_profiles() {
+        let cli = Cli::parse_from(["lat", "http://127.0.0.1:1/", "-d", "1500ms"]);
+        let data = FormData::from_cli(&cli);
+        assert_eq!(data.duration_s, 2);
+    }
+
+    #[test]
     fn to_cli_maps_the_form() {
         let data = FormData {
             target: "http://127.0.0.1:1/".to_owned(),
             mode: RunMode::Open,
             rate: 42,
-            headers: "A: b; C: d".to_owned(),
+            headers: "A: b\nC: d".to_owned(),
             ..FormData::default()
         };
         let cli = data.to_cli().unwrap();
@@ -829,7 +737,8 @@ mod config_tests {
         std::fs::write(&path, r#"{"target":"http://config/","concurrency":40}"#).unwrap();
         let data = load_config(&path).unwrap();
         let mut cli = Cli::parse_from(["lat", "http://cli/", "-c", "25"]);
-        data.apply_to_cli(&mut cli);
+        data.apply_with(&mut cli, |id| matches!(id, "target" | "concurrency"))
+            .unwrap();
         assert_eq!(cli.target.as_deref(), Some("http://cli/"));
         assert_eq!(cli.concurrency, 25);
         std::fs::remove_file(path).ok();

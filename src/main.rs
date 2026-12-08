@@ -234,7 +234,9 @@ async fn run() -> Result<ExitCode> {
         if !std::io::stdout().is_terminal() {
             bail!("the interactive setup needs a terminal; pass a target URL for plain mode");
         }
+        engine::set_quiet(true);
         let outcome = tui::run(cli, checks.clone()).await?;
+        engine::set_quiet(false);
         let Some(outcome) = outcome else {
             return Ok(ExitCode::SUCCESS);
         };
