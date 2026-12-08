@@ -55,7 +55,7 @@ runs:
           args+=(--fail-on "$FAIL_ON")
         fi
         if [ "$ASSUME_AUTHORIZED" = "true" ]; then
-          args+=(--assume-authorized)
+          args+=(--assume-authorized --acknowledge-risk)
         fi
         ./target/release/lat "$TARGET" --rate "$RATE" -d "$DURATION" "${args[@]}"
     - name: Upload evidence

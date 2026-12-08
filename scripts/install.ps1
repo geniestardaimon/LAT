@@ -28,9 +28,11 @@ if ($token) {
     $headers["Authorization"] = "Bearer $token"
 }
 $release = Invoke-RestMethod -Uri $api -Headers $headers
-$asset = $release.assets | Where-Object { $_.name -like "*$target.zip" } | Select-Object -First 1
+$version = $release.tag_name.TrimStart('v')
+$expectedAsset = "lat-$version-$target.zip"
+$asset = $release.assets | Where-Object { $_.name -eq $expectedAsset } | Select-Object -First 1
 if (-not $asset) {
-    throw "No Windows binary found in release $($release.tag_name)."
+    throw "No Windows binary named $expectedAsset found in release $($release.tag_name)."
 }
 $sums = $release.assets | Where-Object { $_.name -eq "SHA256SUMS" } | Select-Object -First 1
 if (-not $sums) {
@@ -54,7 +56,10 @@ try {
 
     if ($env:LAT_SKIP_ATTESTATION -ne "1") {
         if (Get-Command gh -ErrorAction SilentlyContinue) {
-            & gh attestation verify $zip --repo $repo | Out-Null
+            $digest = & gh api "repos/$repo/commits/$($release.tag_name)" --jq .sha 2>$null
+            $verifyArgs = @("attestation", "verify", $zip, "--repo", $repo, "--signer-workflow", "$repo/.github/workflows/release.yml")
+            if ($digest) { $verifyArgs += @("--source-digest", $digest.Trim()) }
+            & gh @verifyArgs | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 throw "Build attestation verification failed for $($asset.name)."
             }
@@ -69,11 +74,16 @@ try {
     $root = (Resolve-Path $unpacked).Path.TrimEnd('\')
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+    $stem = [System.IO.Path]::GetFileNameWithoutExtension($asset.name)
+    $allowed = @("lat.exe", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "SECURITY.md", "$stem/", "$stem/lat.exe", "$stem/README.md", "$stem/LICENSE-MIT", "$stem/LICENSE-APACHE", "$stem/SECURITY.md")
     try {
         foreach ($entry in $archive.Entries) {
             $entryName = $entry.FullName.Replace('\', '/')
             if ($entryName.StartsWith("/") -or $entryName -match '(^|/)\.\.(/|$)') {
                 throw "Archive entry escapes the extraction directory: $($entry.FullName)"
+            }
+            if ($allowed -notcontains $entryName) {
+                throw "Archive contains an unexpected entry: $($entry.FullName)"
             }
             $full = [System.IO.Path]::GetFullPath((Join-Path $root $entryName))
             if (-not $full.StartsWith($root + [System.IO.Path]::DirectorySeparatorChar)) {
@@ -86,7 +96,6 @@ try {
     }
     Expand-Archive -Path $zip -DestinationPath $unpacked -Force
 
-    $stem = [System.IO.Path]::GetFileNameWithoutExtension($asset.name)
     $exe = @(
         (Join-Path $unpacked "lat.exe"),
         (Join-Path (Join-Path $unpacked $stem) "lat.exe")

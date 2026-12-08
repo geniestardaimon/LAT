@@ -120,7 +120,8 @@ lat http://127.0.0.1:8080/ -c 20 -d 1m --fail-on p99=500ms --fail-on error-rate=
 
 # evidence bundle: JSON, NDJSON stream, HTML report, live metrics endpoint
 lat http://127.0.0.1:8080/ --rate 200 -d 1m \
-  --json run.json --ndjson run.ndjson --html run.html --prometheus 127.0.0.1:9100
+  --json run.json --ndjson run.ndjson --html run.html \
+  --prometheus 127.0.0.1:9100 --prometheus-token "$LAT_METRICS_TOKEN"
 
 # compare against the previous baseline
 lat http://127.0.0.1:8080/ --rate 200 -d 1m --json after.json --baseline before.json
@@ -356,7 +357,7 @@ Target host 'example.com' is not a local address.
 Type the host name exactly (example.com) to confirm:
 ```
 
-`--assume-authorized` skips the prompt for authorized CI runs; it bypasses no other guardrail.
+`--assume-authorized` skips the prompt for authorized CI runs; it requires `--acknowledge-risk` and bypasses no other guardrail.
 
 ## Output
 
@@ -381,8 +382,8 @@ coordinated omission hiding slow responses during overload.
 | `--ndjson PATH` | Line-delimited events for log pipelines; `{"type":"sample",...}` then a final `{"type":"summary",...}` |
 | `--html PATH` | Self-contained report with tables and no external assets or scripts |
 | `--prometheus ADDR` | Live `/metrics` on a loopback address while the run is active |
-| `--prometheus-token TOKEN` | Require an `Authorization: Bearer` token on `/metrics` |
-| `--acknowledge-risk` | Required when `--unlimited` is combined with `--assume-authorized` |
+| `--prometheus-token TOKEN` | Bearer token for `/metrics`; required with `--prometheus` |
+| `--acknowledge-risk` | Required with `--unlimited`, `--assume-authorized` or `--proxy` |
 | `--baseline PATH` | Deltas for rps, p50, p99 and errors against an earlier JSON report |
 | `--junit PATH` | JUnit XML report with one test case per step plus a thresholds case |
 | `--completions SHELL` / `--man` | Shell completions and a roff man page on stdout |
@@ -402,7 +403,7 @@ child exports counters plus serialized HDR histograms, so p50/p99 and per-step s
 exact instead of being averaged. The merged timeline keeps one row per second.
 
 ```powershell
-lat http://127.0.0.1:8099/ --rate 20000 --unlimited --workers 64 --shards 4 -d 10s --no-tui --json run.json
+lat http://127.0.0.1:8099/ --rate 20000 --unlimited --acknowledge-risk --workers 64 --shards 4 -d 10s --no-tui --json run.json
 ```
 
 Limits: sharding currently supports plain runs only. `--scenario`, `--ndjson` and `--prometheus`
@@ -414,8 +415,8 @@ soak drift.
 
 | Guard | Behaviour |
 |---|---|
-| Local targets | loopback, RFC1918, IPv6 ULA, link-local run without prompting |
-| Public targets | the host name must be typed back before any request is sent |
+| Loopback targets | `127.0.0.0/8`, `::1` and `localhost` run without prompting |
+| Private and public targets | RFC1918, IPv6 ULA, link-local and public hosts require typing the host name back |
 | Unsafe addresses | `0.0.0.0`, broadcast, multicast, link-local are refused |
 | Schemes | only `http` and `https` |
 | Default ceilings | 1000 rps, 50 connections, 256 workers, 600 s |

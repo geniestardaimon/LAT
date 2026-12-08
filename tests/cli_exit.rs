@@ -33,7 +33,16 @@ fn lat(args: &[&str]) -> i32 {
 #[test]
 fn exits_zero_on_a_successful_run() {
     let target = serve();
-    let code = lat(&[&target, "-c", "1", "-d", "1s", "--no-tui", "--unlimited"]);
+    let code = lat(&[
+        &target,
+        "-c",
+        "1",
+        "-d",
+        "1s",
+        "--no-tui",
+        "--unlimited",
+        "--acknowledge-risk",
+    ]);
     assert_eq!(code, 0);
 }
 
@@ -48,6 +57,7 @@ fn exits_two_on_a_threshold_breach() {
         "1s",
         "--no-tui",
         "--unlimited",
+        "--acknowledge-risk",
         "--fail-on",
         "p99=0ms",
     ]);
@@ -67,6 +77,7 @@ fn exits_one_on_a_missing_scenario() {
         "1s",
         "--no-tui",
         "--unlimited",
+        "--acknowledge-risk",
     ]);
     assert_eq!(code, 1);
 }
@@ -90,6 +101,7 @@ fn json_report_redacts_the_target_query() {
         "1s",
         "--no-tui",
         "--unlimited",
+        "--acknowledge-risk",
         "--json",
         report.to_str().unwrap(),
     ]);

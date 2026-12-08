@@ -72,15 +72,14 @@ fn token_matches(header: Option<&str>, expected: Option<&str>) -> bool {
     }
 }
 
-/// Compare two byte strings without early exit. Length differences are public
-/// information, the contents are not.
+/// Compare two byte strings without early exit or a length-dependent loop.
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
+    use sha2::{Digest as _, Sha256};
+    let a = Sha256::digest(left);
+    let b = Sha256::digest(right);
     let mut diff = 0u8;
-    for (a, b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
     }
     diff == 0
 }

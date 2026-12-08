@@ -80,7 +80,21 @@ fi
 
 if [ "${LAT_SKIP_ATTESTATION:-0}" != "1" ]; then
   if command -v gh >/dev/null 2>&1; then
-    if ! gh attestation verify "$tmp/$name.tar.gz" --repo "$repo" >/dev/null 2>&1; then
+    digest="$(gh api "repos/$repo/commits/$tag" --jq .sha 2>/dev/null || true)"
+    verified=0
+    if [ -n "$digest" ]; then
+      if gh attestation verify "$tmp/$name.tar.gz" --repo "$repo" \
+        --signer-workflow "$repo/.github/workflows/release.yml" \
+        --source-digest "$digest" >/dev/null 2>&1; then
+        verified=1
+      fi
+    else
+      if gh attestation verify "$tmp/$name.tar.gz" --repo "$repo" \
+        --signer-workflow "$repo/.github/workflows/release.yml" >/dev/null 2>&1; then
+        verified=1
+      fi
+    fi
+    if [ "$verified" != "1" ]; then
       echo "Build attestation verification failed for $name.tar.gz" >&2
       exit 1
     fi
@@ -96,6 +110,10 @@ if tar -tvzf "$tmp/$name.tar.gz" | grep -Eq '^[lh]'; then
 fi
 if tar -tzf "$tmp/$name.tar.gz" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
   echo "The archive contains unsafe paths" >&2
+  exit 1
+fi
+if tar -tzf "$tmp/$name.tar.gz" | grep -Ev "^$name/(|lat|README\.md|LICENSE-MIT|LICENSE-APACHE|SECURITY\.md)$" >/dev/null; then
+  echo "The archive contains unexpected entries" >&2
   exit 1
 fi
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp/unpacked"

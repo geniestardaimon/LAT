@@ -320,7 +320,8 @@ pub fn write_default_config(path: &Path) -> Result<()> {
             serde_json::Value::String(CONFIG_COMMENT.to_owned()),
         );
     }
-    std::fs::write(path, serde_json::to_string_pretty(&value)?)
+    let body = serde_json::to_string_pretty(&value)?;
+    crate::paths::write_private(path, body.as_bytes())
         .with_context(|| format!("could not write {}", path.display()))
 }
 
@@ -610,7 +611,17 @@ fn prune_archives(dir: Option<&Path>) {
     };
     let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .filter(|entry| {
+            let path = entry.path();
+            path.is_file()
+                && path.extension().is_some_and(|ext| ext == "json")
+                && path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(|stem| {
+                        !stem.is_empty() && stem.chars().all(|c| c.is_ascii_digit())
+                    })
+        })
         .filter_map(|entry| {
             let path = entry.path();
             let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
@@ -831,6 +842,47 @@ mod config_tests {
     }
 
     #[test]
+    fn prune_keeps_unrelated_json_files() {
+        let dir = std::env::temp_dir().join(format!("lat-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keep = dir.join("notes.json");
+        std::fs::write(&keep, "{}").unwrap();
+        for index in 0..(MAX_ARCHIVES + 5) {
+            let path = dir.join(format!("{}.json", 1_700_000_000_000u64 + index as u64));
+            std::fs::write(&path, "{}").unwrap();
+        }
+        prune_archives(Some(&dir));
+        assert!(keep.exists(), "prune removed an unrelated json file");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn config_cannot_set_network_or_output_fields() {
+        for data in [
+            FormData {
+                proxy: "http://127.0.0.1:8080".to_owned(),
+                ..FormData::default()
+            },
+            FormData {
+                headers: "Authorization: Bearer secret".to_owned(),
+                ..FormData::default()
+            },
+            FormData {
+                json_path: "report.json".to_owned(),
+                ..FormData::default()
+            },
+            FormData {
+                bearer: "secret".to_owned(),
+                ..FormData::default()
+            },
+        ] {
+            let mut cli = Cli::parse_from(["lat", "http://127.0.0.1/"]);
+            assert!(data.apply_with(&mut cli, |_| false).is_err());
+        }
+    }
+
+    #[test]
     fn v1_profiles_still_load() {
         let path = temp("profiles-v1.json");
         std::fs::write(
@@ -850,6 +902,25 @@ impl FormData {
             anyhow::bail!(
                 "config file cannot enable unlimited or insecure; pass the flags on the command line"
             );
+        }
+        // A repository-provided config must not redirect traffic, attach
+        // credentials or choose where reports land; those stay on the command
+        // line where the operator sees them.
+        for (field, value) in [
+            ("proxy", self.proxy.trim()),
+            ("headers", self.headers.trim()),
+            ("bearer", self.bearer.trim()),
+            ("basic", self.basic.trim()),
+            ("ca_cert", self.ca_cert.trim()),
+            ("client_cert", self.client_cert.trim()),
+            ("client_key", self.client_key.trim()),
+            ("json_path", self.json_path.trim()),
+            ("csv_path", self.csv_path.trim()),
+            ("html_path", self.html_path.trim()),
+        ] {
+            if !value.is_empty() {
+                anyhow::bail!("config file cannot set {field}; pass it on the command line");
+            }
         }
         if !explicit("target") && cli.target.is_none() && !self.target.trim().is_empty() {
             cli.target = Some(self.target.trim().to_owned());

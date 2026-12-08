@@ -48,7 +48,7 @@ fi
 
 mkdir -p "$(dirname -- "$out")" "$(dirname -- "$json")"
 
-"$exe" "$target" --rate "$rate" -d "$duration" --no-tui --unlimited --json "$json" &
+"$exe" "$target" --rate "$rate" -d "$duration" --no-tui --unlimited --acknowledge-risk --json "$json" &
 pid=$!
 
 printf 'elapsed_s,rss_bytes\n' > "$out"

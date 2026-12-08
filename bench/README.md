@@ -37,7 +37,7 @@ within 0.5% over ten seconds.
 ## Local sharding
 
 ```powershell
-lat http://127.0.0.1:8099/ --rate 20000 --unlimited --shards 4 -d 10s --no-tui --json bench/sharded.json
+lat http://127.0.0.1:8099/ --rate 20000 --unlimited --acknowledge-risk --shards 4 -d 10s --no-tui --json bench/sharded.json
 ```
 
 Each child reports counters and HDR histograms, and the parent merges them, so
@@ -88,8 +88,8 @@ Windows desktop, release build, bundled `echo_server`, loopback, same host:
 |---|---|---|
 | Closed loop | `-c 64 -d 10s` | 116,100 to 118,200 req/s, 0 errors, p50 0.52 ms, p99 1.26 ms |
 | Closed loop raw | `-c 64 -d 10s --transport raw` | 176,900 to 178,700 req/s, 0 errors, p50 0.34 ms, p99 0.76 ms |
-| Open loop | `--rate 5000 --unlimited -d 10s` | 50,000 requests, 4,985 req/s (-0.3%), 0 errors |
-| Sharded | `--rate 20000 --unlimited --shards 4 -d 10s` | 200,000 requests, 19,971 req/s, 0 errors |
+| Open loop | `--rate 5000 --unlimited --acknowledge-risk -d 10s` | 50,000 requests, 4,985 req/s (-0.3%), 0 errors |
+| Sharded | `--rate 20000 --unlimited --acknowledge-risk --shards 4 -d 10s` | 200,000 requests, 19,971 req/s, 0 errors |
 | Soak | `--rate 500 -d 1h` on a phone | 1,799,480 requests, 0.03% transport errors, last-five-minute RSS drift 0.34% |
 
 The closed-loop figure is bound by the client and server on one machine; it is

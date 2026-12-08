@@ -30,7 +30,7 @@ use crate::limits::MAX_JOBS;
 /// Upper bound for one protocol line, in bytes.
 use crate::limits::MAX_LINE_BYTES;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Job {
     #[serde(default)]
     pub token: Option<String>,
@@ -203,12 +203,13 @@ fn base64_decode(input: &str) -> Result<Vec<u8>> {
 }
 
 fn constant_time_eq(left: &str, right: &str) -> bool {
-    let a = left.as_bytes();
-    let b = right.as_bytes();
-    let mut diff = (a.len() ^ b.len()) as u64;
-    for index in 0..a.len().max(b.len()) {
-        let x = *a.get(index).unwrap_or(&0) as u64;
-        let y = *b.get(index).unwrap_or(&0) as u64;
+    use sha2::{Digest as _, Sha256};
+    // Compare fixed-size digests so the comparison time never depends on the
+    // length of the secret.
+    let a = Sha256::digest(left.as_bytes());
+    let b = Sha256::digest(right.as_bytes());
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
         diff |= x ^ y;
     }
     diff == 0
@@ -321,7 +322,6 @@ impl Report {
 async fn run_job(job: Job, token: Option<String>, allow_public: bool) -> Result<Report> {
     match (&token, &job.token) {
         (Some(expected), Some(given)) if constant_time_eq(expected, given) => {}
-        (None, _) => {}
         _ => bail!("unauthorized"),
     }
     if job.concurrency == 0 {
@@ -402,6 +402,7 @@ async fn run_job(job: Job, token: Option<String>, allow_public: bool) -> Result<
     }
     if job.unlimited {
         args.push("--unlimited".to_owned());
+        args.push("--acknowledge-risk".to_owned());
     }
     let cli = Cli::try_parse_from(&args).map_err(|error| anyhow::anyhow!("{error}"))?;
     guard::enforce_caps(&cli)?;
@@ -410,9 +411,9 @@ async fn run_job(job: Job, token: Option<String>, allow_public: bool) -> Result<
         .as_deref()
         .context("the job has no target")
         .and_then(guard::validate)?;
-    if !target.is_local && !allow_public {
+    if !target.is_loopback && !allow_public {
         bail!(
-            "the agent refuses public target '{}'; start it with --allow-public to opt in",
+            "the agent refuses non-loopback target '{}'; start it with --allow-public to opt in",
             target.host
         );
     }

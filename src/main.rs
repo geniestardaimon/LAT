@@ -405,6 +405,7 @@ fn child_args(
     let mut args = vec![
         "--no-tui".to_owned(),
         "--assume-authorized".to_owned(),
+        "--acknowledge-risk".to_owned(),
         target.to_owned(),
     ];
     match rate {

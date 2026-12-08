@@ -152,7 +152,7 @@ Options:
           Compare this run against a previous JSON report
 
       --prometheus <ADDR>
-          Serve live Prometheus metrics on ADDR (loopback only), e.g. 127.0.0.1:9100
+          Serve live Prometheus metrics on ADDR (loopback only); requires --prometheus-token
 
       --completions <SHELL>
           Print shell completions to stdout and exit
@@ -168,16 +168,16 @@ Options:
           [default: 1]
 
       --unlimited
-          Lift the built-in rate/concurrency/duration ceilings (ownership confirmation still applies)
+          Lift the built-in rate/concurrency/duration ceilings; requires --acknowledge-risk
 
       --assume-authorized
-          Skip the interactive host confirmation. Only for authorized automation
+          Skip the interactive host confirmation; requires --acknowledge-risk
 
       --acknowledge-risk
-          Repeat the risk acknowledgement when combining --unlimited with --assume-authorized
+          Acknowledge the safety property removed by --unlimited, --assume-authorized or --proxy
 
       --prometheus-token <TOKEN>
-          Require a bearer token on the Prometheus endpoint
+          Bearer token for the Prometheus endpoint; required with --prometheus
 
       --no-tui
           Disable the live dashboard and print only the final report

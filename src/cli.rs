@@ -21,7 +21,7 @@ impl Transport {
     }
 }
 
-#[derive(Debug, Parser)]
+#[derive(Parser)]
 #[command(
     name = "lat",
     version = crate::VERSION,
@@ -192,7 +192,7 @@ pub struct Cli {
     #[arg(long, value_name = "PATH")]
     pub baseline: Option<String>,
 
-    /// Serve live Prometheus metrics on ADDR (loopback only), e.g. 127.0.0.1:9100.
+    /// Serve live Prometheus metrics on ADDR (loopback only); requires --prometheus-token.
     #[arg(long, value_name = "ADDR")]
     pub prometheus: Option<std::net::SocketAddr>,
 
@@ -220,19 +220,19 @@ pub struct Cli {
     #[arg(long, hide = true, value_name = "PATH")]
     pub shard_out: Option<PathBuf>,
 
-    /// Lift the built-in rate/concurrency/duration ceilings (ownership confirmation still applies).
+    /// Lift the built-in rate/concurrency/duration ceilings; requires --acknowledge-risk.
     #[arg(long)]
     pub unlimited: bool,
 
-    /// Skip the interactive host confirmation. Only for authorized automation.
+    /// Skip the interactive host confirmation; requires --acknowledge-risk.
     #[arg(long)]
     pub assume_authorized: bool,
 
-    /// Repeat the risk acknowledgement when combining --unlimited with --assume-authorized.
+    /// Acknowledge the safety property removed by --unlimited, --assume-authorized or --proxy.
     #[arg(long)]
     pub acknowledge_risk: bool,
 
-    /// Require a bearer token on the Prometheus endpoint.
+    /// Bearer token for the Prometheus endpoint; required with --prometheus.
     #[arg(long, value_name = "TOKEN")]
     pub prometheus_token: Option<String>,
 

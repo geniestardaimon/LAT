@@ -27,14 +27,19 @@ the output of `lat --version`. Do not open a public issue for a vulnerability.
   and request bodies unless `--keep-headers`/`--keep-body` is passed.
 - `--prometheus` binds loopback addresses only. `--insecure` prints a warning.
 - Distributed runs (`lat agent`) are opt-in and single-operator: an agent always requires a
-  non-empty token, compares it in constant time, refuses public targets unless started with
-  `--allow-public`, logs every accepted job target, and re-applies the same ceilings as a local
-  run. The protocol is newline-delimited JSON over plaintext TCP, so keep it on a trusted
-  network or tunnel it.
+  non-empty token, compares SHA-256 digests in constant time, refuses any non-loopback target
+  unless started with `--allow-public`, logs every accepted job target, and re-applies the same
+  ceilings as a local run. The protocol is newline-delimited JSON over plaintext TCP, so keep it
+  on a trusted network or tunnel it.
 - `--ws` and `--sse` connect to the pinned address, honour `-H` and `--bearer`/`--basic`, and
   reject `--proxy` and `--cookie-jar`. `--ws` honours the TLS flags. Scenarios, agents and shard
   children re-apply the same gate; a shard child only trusts its parent when it also received
   `--assume-authorized`.
+- `--proxy` delegates name resolution to the proxy, so address pinning and the local/public
+  classification do not apply; it requires `--acknowledge-risk`.
+- A repository-provided `--config` file cannot set `proxy`, `headers`, `bearer`, `basic` or TLS
+  paths, and cannot choose `--json`/`--csv`/`--html` output paths; those stay on the command
+  line so the operator sees them.
 - No spoofing, amplification or arbitrary scripting are part of this project.
 
 ## Dependencies
@@ -46,17 +51,19 @@ and unknown registries.
 
 Install scripts download the archive and SHA256SUMS from the same GitHub release, so the
 checksum protects against a corrupted download, not against a compromised release. Release
-assets also carry a build-provenance attestation; `gh attestation verify <archive> --repo
-geniestardaimon/LAT` checks it, and both install scripts run that check when `gh` is available
-(`LAT_SKIP_ATTESTATION=1` skips it).
+assets also carry a build-provenance attestation; both install scripts verify it with
+`--repo geniestardaimon/LAT`, `--signer-workflow
+geniestardaimon/LAT/.github/workflows/release.yml` and the tag's commit digest, so a different
+workflow cannot sign an artifact. `SHA256SUMS` is generated before the attestation and is part
+of the attested subject set. `LAT_SKIP_ATTESTATION=1` is an explicit opt-out.
 
 ## Residual boundaries
 
 - Sharded runs hand credentials to child processes over a stdin pipe, not through arguments or
   the environment; children read them once at startup. Other processes running as the same user
   can still inspect the pipe, so run untrusted targets under a dedicated account.
-- The Prometheus listener binds to loopback only. `--prometheus-token TOKEN` adds optional bearer
-  authentication to `/metrics`.
-- --unlimited combined with --assume-authorized removes every rate, concurrency and duration
-  ceiling and the public-target confirmation; it now also requires --acknowledge-risk. Use it
-  only for targets you control.
+- The Prometheus listener binds to loopback only and requires `--prometheus-token TOKEN`; `/metrics`
+  accepts only that bearer token.
+- `--unlimited` removes every rate, concurrency and duration ceiling and `--assume-authorized`
+  removes the host confirmation; both require `--acknowledge-risk`, and `--proxy` requires it
+  too. Use them only for targets you control.

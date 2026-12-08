@@ -194,6 +194,7 @@ mod tests {
             url: "http://127.0.0.1:1/".parse().unwrap(),
             host: "127.0.0.1".to_owned(),
             is_local: true,
+            is_loopback: true,
             addrs: Vec::new(),
         }
     }

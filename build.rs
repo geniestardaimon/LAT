@@ -3,7 +3,9 @@ use std::process::Command;
 fn main() {
     let commit = std::env::var("LAT_BUILD_COMMIT")
         .ok()
-        .filter(|value| !value.is_empty())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty() && value.len() <= 40)
+        .filter(|value| value.chars().all(|ch| ch.is_ascii_hexdigit()))
         .or_else(|| {
             Command::new("git")
                 .args(["rev-parse", "--short", "HEAD"])

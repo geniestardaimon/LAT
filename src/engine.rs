@@ -285,6 +285,8 @@ fn valid_cookie_value(raw: &str) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct TlsSettings {
     pub insecure: bool,
+    /// Advertise h2 in the TLS ALPN list. `--no-http2` clears it.
+    pub alpn_http2: bool,
     pub ca_cert: Option<PathBuf>,
     pub client_cert: Option<PathBuf>,
     pub client_key: Option<PathBuf>,
@@ -387,7 +389,7 @@ pub enum Mode {
     Open { rate: u64, workers: usize },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub uri: hyper::Uri,
     pub method: Method,
@@ -489,6 +491,7 @@ impl Config {
             http2_only: cli.http2,
             tls: TlsSettings {
                 insecure: cli.insecure,
+                alpn_http2: !cli.no_http2,
                 ca_cert: cli.ca_cert.clone(),
                 client_cert: cli.client_cert.clone(),
                 client_key: cli.client_key.clone(),
@@ -609,7 +612,8 @@ fn parse_agents(raw: Option<&str>) -> Result<Vec<SocketAddr>> {
 }
 
 fn parse_proxy(raw: &str) -> Result<ProxyConfig> {
-    let url = Url::parse(raw).with_context(|| format!("'{raw}' is not a valid proxy URL"))?;
+    // Never echo the raw value: it may carry user:password credentials.
+    let url = Url::parse(raw).context("invalid proxy URL")?;
     if url.scheme() != "http" {
         bail!(
             "only http:// CONNECT proxies are supported, got '{}'",
@@ -641,10 +645,10 @@ fn parse_headers(raw: &[String]) -> Result<Vec<(String, String)>> {
     for header in raw {
         let (name, value) = header
             .split_once(':')
-            .with_context(|| format!("invalid header '{header}', expected 'Name: value'"))?;
+            .context("invalid header: expected 'Name: value'")?;
         let name = name.trim();
         if name.is_empty() {
-            bail!("invalid header '{header}': empty name");
+            bail!("invalid header: empty name");
         }
         headers.push((name.to_owned(), value.trim().to_owned()));
     }
@@ -691,12 +695,13 @@ where
     let builder = HttpsConnectorBuilder::new()
         .with_tls_config(build_tls_config(tls)?)
         .https_or_http();
-    let builder = if http2_only {
-        builder.enable_http2()
+    Ok(if http2_only {
+        builder.enable_http2().wrap_connector(connector)
+    } else if tls.alpn_http2 {
+        builder.enable_all_versions().wrap_connector(connector)
     } else {
-        builder.enable_all_versions()
-    };
-    Ok(builder.wrap_connector(connector))
+        builder.enable_http1().wrap_connector(connector)
+    })
 }
 
 pub(crate) fn tls_client_config(tls: &TlsSettings) -> Result<rustls::ClientConfig> {
@@ -1310,7 +1315,7 @@ pub async fn run_data(
 
     let sink = Arc::new(LiveSink::default());
     if let Some(path) = &cfg.ndjson {
-        let file = std::fs::File::create(path)
+        let file = crate::paths::create_private(path)
             .with_context(|| format!("could not create the NDJSON stream at {}", path.display()))?;
         sink.attach(file);
     }

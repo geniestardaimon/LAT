@@ -81,11 +81,13 @@ stripped from profiles and archives. The manifest hashes header names only.
 ## Safety invariants
 
 - Only `http`, `https`, `ws` and `wss` targets are accepted; `ws`/`wss` require `--ws`.
-- Public targets require interactive confirmation or `--assume-authorized`.
+- Non-loopback targets require interactive confirmation, or `--assume-authorized`
+  together with `--acknowledge-risk`.
 - Unsafe addresses (`0.0.0.0`, broadcast, multicast, link-local) are refused.
 - Default ceilings: 1000 rps, 50 connections, 256 workers, 600 seconds.
 - Redirects are never followed; 3xx responses are counted as-is.
-- `--prometheus` binds loopback only.
+- `--prometheus` binds loopback only and requires `--prometheus-token`; `/metrics` accepts
+  only that bearer token.
 - Sharding is local and spawns the same binary. Distributed runs are opt-in, are limited to
   one connection per agent job, and require a token (see `SECURITY.md`).
 

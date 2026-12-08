@@ -18,6 +18,7 @@ pub struct Target {
     pub url: Url,
     pub host: String,
     pub is_local: bool,
+    pub is_loopback: bool,
     pub addrs: Vec<SocketAddr>,
 }
 
@@ -63,11 +64,13 @@ fn validate_with(raw: &str, pinned: Option<Vec<SocketAddr>>) -> Result<Target> {
         bail!("'{host}' resolves to both local and public addresses; refusing to run");
     }
     let is_local = host_is_local(&host, &addrs);
+    let is_loopback = host_is_loopback(&host, &addrs);
 
     Ok(Target {
         url,
         host,
         is_local,
+        is_loopback,
         addrs,
     })
 }
@@ -362,15 +365,29 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
         }
     }
 
+    if cli.assume_authorized && !cli.acknowledge_risk {
+        bail!("--assume-authorized requires --acknowledge-risk");
+    }
+    if cli.proxy.is_some() && !cli.acknowledge_risk {
+        bail!(
+            "--proxy resolves the target itself, so address pinning and local/public classification do not apply; pass --acknowledge-risk to accept"
+        );
+    }
+    if cli.prometheus.is_some() && cli.prometheus_token.is_none() {
+        bail!(
+            "--prometheus requires --prometheus-token so the metrics endpoint is not open to every local user"
+        );
+    }
+    if cli.unlimited && !cli.acknowledge_risk {
+        bail!("--unlimited removes the safety ceilings; pass --acknowledge-risk to accept");
+    }
     if cli.unlimited && cli.assume_authorized {
-        if !cli.acknowledge_risk {
-            bail!("--unlimited with --assume-authorized requires --acknowledge-risk");
-        }
         eprintln!(
             "warning: --unlimited with --assume-authorized removes the safety ceilings and the public-target confirmation"
         );
     }
     if cli.unlimited {
+        eprintln!("warning: --unlimited removes the default safety ceilings");
         return Ok(());
     }
 
@@ -403,7 +420,7 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
 }
 
 pub fn authorize(target: &Target, assume_authorized: bool) -> Result<()> {
-    if target.is_local {
+    if target.is_loopback {
         return Ok(());
     }
     if assume_authorized {
@@ -415,7 +432,7 @@ pub fn authorize(target: &Target, assume_authorized: bool) -> Result<()> {
     }
 
     eprintln!();
-    eprintln!("Target host '{}' is not a local address.", target.host);
+    eprintln!("Target host '{}' is not a loopback address.", target.host);
     eprintln!(
         "Only continue if you own this system or hold written authorization to load-test it."
     );
@@ -510,7 +527,36 @@ fn host_is_local(host: &str, addrs: &[SocketAddr]) -> bool {
 fn ip_is_local(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => v6.is_loopback() || is_unique_local_v6(v6) || is_link_local_v6(v6),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| ip_is_local(IpAddr::V4(v4)))
+                || is_unique_local_v6(v6)
+                || is_link_local_v6(v6)
+        }
+    }
+}
+
+fn host_is_loopback(host: &str, addrs: &[SocketAddr]) -> bool {
+    if let Some(ip) = parse_ip(host) {
+        return ip_is_loopback(ip);
+    }
+
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+
+    !addrs.is_empty() && addrs.iter().all(|addr| ip_is_loopback(addr.ip()))
+}
+
+fn ip_is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
     }
 }
 
@@ -610,19 +656,75 @@ mod tests {
     fn loopback_is_local() {
         assert!(validate("http://127.0.0.1:8080/").unwrap().is_local);
         assert!(validate("http://[::1]:8080/").unwrap().is_local);
+        assert!(validate("http://127.0.0.1:8080/").unwrap().is_loopback);
+        assert!(validate("http://[::1]:8080/").unwrap().is_loopback);
+        assert!(
+            validate("http://[::ffff:127.0.0.1]:8080/")
+                .unwrap()
+                .is_loopback
+        );
     }
 
     #[test]
-    fn private_ranges_are_local() {
+    fn private_ranges_are_local_but_not_loopback() {
         assert!(validate("http://10.1.2.3/").unwrap().is_local);
         assert!(validate("http://192.168.1.10/").unwrap().is_local);
         assert!(validate("http://172.16.5.4/").unwrap().is_local);
-        assert!(validate("http://localhost:3000/").unwrap().is_local);
+        assert!(!validate("http://10.1.2.3/").unwrap().is_loopback);
+        assert!(!validate("http://192.168.1.10/").unwrap().is_loopback);
+        assert!(!validate("http://172.16.5.4/").unwrap().is_loopback);
+        assert!(validate("http://localhost:3000/").unwrap().is_loopback);
     }
 
     #[test]
     fn public_ip_is_not_local() {
         assert!(!validate("http://8.8.8.8/").unwrap().is_local);
+        assert!(!validate("http://8.8.8.8/").unwrap().is_loopback);
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_is_canonicalized() {
+        let target = validate("http://[::ffff:10.0.0.1]/").unwrap();
+        assert!(target.is_local);
+        assert!(!target.is_loopback);
+    }
+
+    #[test]
+    fn unlimited_requires_acknowledgement() {
+        let mut cli = Cli::parse_from(["lat", "http://127.0.0.1/", "--unlimited"]);
+        assert!(enforce_caps(&cli).is_err());
+        cli.acknowledge_risk = true;
+        assert!(enforce_caps(&cli).is_ok());
+    }
+
+    #[test]
+    fn assume_authorized_requires_acknowledgement() {
+        let mut cli = Cli::parse_from(["lat", "http://127.0.0.1/", "--assume-authorized"]);
+        assert!(enforce_caps(&cli).is_err());
+        cli.acknowledge_risk = true;
+        assert!(enforce_caps(&cli).is_ok());
+    }
+
+    #[test]
+    fn proxy_requires_acknowledgement() {
+        let mut cli = Cli::parse_from([
+            "lat",
+            "http://127.0.0.1/",
+            "--proxy",
+            "http://127.0.0.1:8080",
+        ]);
+        assert!(enforce_caps(&cli).is_err());
+        cli.acknowledge_risk = true;
+        assert!(enforce_caps(&cli).is_ok());
+    }
+
+    #[test]
+    fn prometheus_requires_a_token() {
+        let mut cli =
+            Cli::parse_from(["lat", "http://127.0.0.1/", "--prometheus", "127.0.0.1:9100"]);
+        assert!(enforce_caps(&cli).is_err());
+        cli.prometheus_token = Some("secret".to_owned());
+        assert!(enforce_caps(&cli).is_ok());
     }
 
     #[test]

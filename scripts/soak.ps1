@@ -15,7 +15,7 @@ if (-not (Test-Path $exe)) {
 New-Item -ItemType Directory -Force (Split-Path -Parent $Out) | Out-Null
 
 $process = Start-Process -FilePath $exe `
-    -ArgumentList @($Target, "--rate", "$Rate", "-d", $Duration, "--no-tui", "--unlimited", "--json", $Json) `
+    -ArgumentList @($Target, "--rate", "$Rate", "-d", $Duration, "--no-tui", "--unlimited", "--acknowledge-risk", "--json", $Json) `
     -PassThru -NoNewWindow
 
 "elapsed_s,rss_bytes" | Set-Content $Out
