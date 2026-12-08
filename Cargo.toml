@@ -16,6 +16,7 @@ default = []
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
+unicode-width = "0.2"
 mimalloc = { version = "0.1", optional = true }
 anyhow = "1"
 async-channel = "2"

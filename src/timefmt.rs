@@ -36,8 +36,10 @@ pub fn parse(input: &str) -> Result<Duration, String> {
         total = total
             .checked_add(Duration::from_secs_f64(seconds))
             .ok_or_else(|| format!("duration '{input}' is too long"))?;
-        if total > Duration::from_secs(86_400) {
-            return Err(format!("duration '{input}' exceeds 24 hours"));
+        // The guard still caps ordinary runs at 600 s; --unlimited may ask
+        // for a long soak, so the parser ceiling is a week rather than a day.
+        if total > Duration::from_secs(7 * 86_400) {
+            return Err(format!("duration '{input}' exceeds 7 days"));
         }
         rest = tail.trim_start();
     }
@@ -108,6 +110,8 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(10)), "10s");
         assert_eq!(format_duration(Duration::from_secs(3600)), "1h");
         assert_eq!(format_duration(Duration::from_millis(1500)), "1500ms");
+        assert!(parse("2d").is_ok());
+        assert!(parse("8d").is_err());
     }
 
     #[test]

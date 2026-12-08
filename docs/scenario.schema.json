@@ -16,11 +16,16 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["duration", "rate"],
+        "required": ["duration"],
         "properties": {
-          "duration": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h)$" },
-          "rate": { "type": "integer", "minimum": 1 }
-        }
+          "duration": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h|d)$" },
+          "rps": { "type": "integer", "minimum": 1 },
+          "concurrency": { "type": "integer", "minimum": 1 }
+        },
+        "oneOf": [
+          { "required": ["rps"] },
+          { "required": ["concurrency"] }
+        ]
       }
     },
     "steps": {

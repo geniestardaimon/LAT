@@ -117,3 +117,9 @@ fn json_report_redacts_the_target_query() {
     );
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn exits_sixty_four_on_a_semantic_flag_error() {
+    let code = lat(&["http://127.0.0.1/", "--ws-message", "hi", "-d", "1s"]);
+    assert_eq!(code, 64);
+}

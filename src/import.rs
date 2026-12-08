@@ -39,11 +39,18 @@ struct Step {
 }
 
 impl Step {
-    fn key(&self) -> (String, String, String) {
+    fn key(&self) -> (String, String, String, String) {
+        let headers = self
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{name}:{value}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         (
             self.method.clone(),
             self.path.clone(),
             self.body.clone().unwrap_or_default(),
+            headers,
         )
     }
 
@@ -84,7 +91,7 @@ fn finish(steps: Vec<Step>, name: &str, options: &Options) -> Result<String> {
 
 fn dedupe(steps: Vec<Step>) -> Vec<Step> {
     let mut unique: Vec<Step> = Vec::with_capacity(steps.len());
-    let mut index: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    let mut index: BTreeMap<(String, String, String, String), usize> = BTreeMap::new();
     for step in steps {
         match index.get(&step.key()) {
             Some(position) => unique[*position].weight += 1,
@@ -151,6 +158,7 @@ pub fn from_har(bytes: &[u8], options: &Options) -> Result<String> {
     let origin = origin.as_deref();
 
     let mut steps = Vec::new();
+    let mut skipped_origin = 0usize;
     for (position, entry) in entries.iter().enumerate() {
         let request = &entry["request"];
         let method = request
@@ -161,6 +169,14 @@ pub fn from_har(bytes: &[u8], options: &Options) -> Result<String> {
         let Some(url) = request.get("url").and_then(Value::as_str) else {
             continue;
         };
+        if let (Some(origin), Ok(parsed)) = (origin, url::Url::parse(url)) {
+            // A HAR often mixes analytics and CDN hosts with the application;
+            // importing them as absolute steps would hit unrelated origins.
+            if parsed.origin().ascii_serialization() != origin {
+                skipped_origin += 1;
+                continue;
+            }
+        }
         let mut headers = BTreeMap::new();
         if let Some(list) = request.get("headers").and_then(Value::as_array) {
             for header in list {
@@ -200,13 +216,30 @@ pub fn from_har(bytes: &[u8], options: &Options) -> Result<String> {
         });
         let _ = position;
     }
+    if skipped_origin > 0 {
+        eprintln!("lat: skipped {skipped_origin} HAR entries outside the first request origin");
+    }
     let steps = dedupe(steps);
     finish(steps, "imported from HAR", options)
 }
 
 /// Converts an OpenAPI 3 document into a LAT scenario document.
 pub fn from_openapi(bytes: &[u8], options: &Options) -> Result<String> {
-    let document: Value = serde_json::from_slice(bytes).context("invalid OpenAPI JSON")?;
+    let document: Value = match serde_json::from_slice(bytes) {
+        Ok(document) => document,
+        Err(error) => {
+            let text = String::from_utf8_lossy(bytes);
+            if !text.trim_start().starts_with('{') {
+                bail!("OpenAPI YAML is not supported; convert the document to JSON first");
+            }
+            return Err(error).context("invalid OpenAPI JSON");
+        }
+    };
+    if document.get("security").is_some() {
+        eprintln!(
+            "lat: OpenAPI security requirements are not imported; add --bearer/--basic or -H when running"
+        );
+    }
     let paths = document
         .get("paths")
         .and_then(Value::as_object)
@@ -214,18 +247,20 @@ pub fn from_openapi(bytes: &[u8], options: &Options) -> Result<String> {
 
     let mut steps = Vec::new();
     for (path, item) in paths {
+        let item = resolve_ref(&document, item);
         let Some(operations) = item.as_object() else {
             continue;
         };
         let shared = item.get("parameters").and_then(Value::as_array);
         for (method, operation) in operations {
+            let operation = resolve_ref(&document, operation);
             if !matches!(
                 method.as_str(),
                 "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
             ) {
                 continue;
             }
-            let rendered = render_path(path, operation.get("parameters"), shared);
+            let rendered = render_path(&document, path, operation.get("parameters"), shared);
             let body = operation
                 .pointer("/requestBody/content/application~1json/example")
                 .or_else(|| {
@@ -254,13 +289,36 @@ pub fn from_openapi(bytes: &[u8], options: &Options) -> Result<String> {
     finish(steps, "imported from OpenAPI", options)
 }
 
-fn render_path(path: &str, local: Option<&Value>, shared: Option<&Vec<Value>>) -> String {
+fn resolve_ref<'a>(document: &'a Value, value: &'a Value) -> &'a Value {
+    let mut current = value;
+    for _ in 0..8 {
+        let Some(reference) = current.get("$ref").and_then(Value::as_str) else {
+            break;
+        };
+        let Some(pointer) = reference.strip_prefix('#') else {
+            break;
+        };
+        let Some(next) = document.pointer(pointer) else {
+            break;
+        };
+        current = next;
+    }
+    current
+}
+
+fn render_path(
+    document: &Value,
+    path: &str,
+    local: Option<&Value>,
+    shared: Option<&Vec<Value>>,
+) -> String {
     let mut rendered = path.to_owned();
     for list in [local.and_then(Value::as_array), shared]
         .into_iter()
         .flatten()
     {
         for parameter in list {
+            let parameter = resolve_ref(document, parameter);
             if parameter.get("in").and_then(Value::as_str) != Some("path") {
                 continue;
             }
@@ -276,10 +334,23 @@ fn render_path(path: &str, local: Option<&Value>, shared: Option<&Vec<Value>>) -
                     other => other.to_string(),
                 })
                 .unwrap_or_else(|| "1".to_owned());
-            rendered = rendered.replace(&format!("{{{name}}}"), &value);
+            rendered = rendered.replace(&format!("{{{name}}}"), &encode_component(&value));
         }
     }
     rendered
+}
+
+fn encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        let ch = byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn truncate(text: &str, limit: usize) -> String {
@@ -301,7 +372,9 @@ mod tests {
                          {"name": "Authorization", "value": "Bearer t"} ] },
           "response": { "status": 200 } },
         { "request": { "method": "GET", "url": "https://api.test/items?page=1",
-            "headers": [] }, "response": { "status": 200 } },
+            "headers": [ {"name": "Accept", "value": "application/json"},
+                         {"name": "Authorization", "value": "Bearer t"} ] },
+          "response": { "status": 200 } },
         { "request": { "method": "POST", "url": "https://api.test/items",
             "headers": [], "postData": { "text": "{\"a\":1}" } },
           "response": { "status": 201 } }
@@ -324,6 +397,31 @@ mod tests {
     }
 
     #[test]
+    fn har_skips_entries_outside_the_first_origin() {
+        let har = r#"{ "log": { "entries": [
+          { "request": { "method": "GET", "url": "https://api.test/ok", "headers": [] } },
+          { "request": { "method": "GET", "url": "https://cdn.test/tracker.js", "headers": [] } }
+        ] } }"#;
+        let scenario = from_har(har.as_bytes(), &Options::default()).unwrap();
+        let document: Value = serde_json::from_str(&scenario).unwrap();
+        assert_eq!(document["steps"].as_array().unwrap().len(), 1);
+        assert_eq!(document["steps"][0]["path"], "/ok");
+    }
+
+    #[test]
+    fn har_dedupe_keeps_steps_with_different_headers() {
+        let har = r#"{ "log": { "entries": [
+          { "request": { "method": "GET", "url": "https://api.test/x",
+            "headers": [{"name": "Accept", "value": "text/plain"}] } },
+          { "request": { "method": "GET", "url": "https://api.test/x",
+            "headers": [{"name": "Accept", "value": "application/json"}] } }
+        ] } }"#;
+        let scenario = from_har(har.as_bytes(), &Options::default()).unwrap();
+        let document: Value = serde_json::from_str(&scenario).unwrap();
+        assert_eq!(document["steps"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
     fn har_checks_are_opt_in() {
         let options = Options {
             with_checks: true,
@@ -335,6 +433,29 @@ mod tests {
         assert_eq!(document["steps"][0]["expect"]["status"][0], 200);
         assert_eq!(document["steps"][0]["headers"]["Authorization"], "Bearer t");
         assert_eq!(document["steps"][1]["body"], "{\"a\":1}");
+    }
+
+    #[test]
+    fn openapi_yaml_is_rejected_explicitly() {
+        let error = from_openapi(b"openapi: 3.0.0\npaths: {}\n", &Options::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("YAML"), "{error}");
+    }
+
+    #[test]
+    fn openapi_resolves_local_refs() {
+        let document = r##"{
+          "openapi": "3.0.0",
+          "components": { "pathItems": { "Thing": {
+            "get": { "summary": "thing", "parameters": [
+              { "$ref": "#/components/parameters/Id" } ] } } } },
+          "components2": {},
+          "paths": { "/things/{id}": { "$ref": "#/components/pathItems/Thing" } }
+        }"##;
+        let scenario = from_openapi(document.as_bytes(), &Options::default()).unwrap();
+        let parsed: Value = serde_json::from_str(&scenario).unwrap();
+        assert_eq!(parsed["steps"][0]["path"], "/things/{id}");
     }
 
     #[test]

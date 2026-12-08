@@ -128,7 +128,9 @@ pub fn value(check: &Check, meter: &Meter) -> Option<f64> {
 pub fn adjust(slo: &Slo, current: f64, measured: f64) -> f64 {
     const DEADBAND: f64 = 0.02;
     if measured > slo.check.limit {
-        (current * 0.85).max(slo.min)
+        // A configured floor above the current rate must not turn a decrease
+        // into an increase while the SLO is already violated.
+        (current * 0.85).max(slo.min).min(current)
     } else if measured <= target(slo) * (1.0 - DEADBAND) {
         (current * 1.10).min(slo.max)
     } else {
@@ -232,6 +234,9 @@ mod tests {
         assert_eq!(adjust(&slo, 500.0, 45.0), 500.0);
         assert_eq!(adjust(&slo, 100.0, 60.0), 100.0);
         assert_eq!(adjust(&slo, 950.0, 1.0), 1000.0);
+        let mut floored = slo.clone();
+        floored.min = 600.0;
+        assert_eq!(adjust(&floored, 500.0, 60.0), 500.0);
     }
 
     #[test]

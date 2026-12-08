@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::fmt;
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -16,13 +17,31 @@ async fn main() -> ExitCode {
         Ok(code) => code,
         Err(err) => {
             eprintln!("lat: {err:#}");
-            if err.chain().any(|cause| cause.is::<clap::Error>()) {
+            if err
+                .chain()
+                .any(|cause| cause.is::<clap::Error>() || cause.is::<UsageError>())
+            {
                 ExitCode::from(64)
             } else {
                 ExitCode::FAILURE
             }
         }
     }
+}
+
+#[derive(Debug)]
+struct UsageError(String);
+
+impl fmt::Display for UsageError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UsageError {}
+
+fn usage(error: anyhow::Error) -> anyhow::Error {
+    UsageError(format!("{error:#}")).into()
 }
 
 async fn run() -> Result<ExitCode> {
@@ -55,6 +74,27 @@ async fn run() -> Result<ExitCode> {
         config.apply_with(&mut cli, |id| {
             matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
         })?;
+        // Paths written in a config file are relative to that file, not to the
+        // directory the tool happens to be started from.
+        if let Some(dir) = path.parent() {
+            let explicit =
+                |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+            if !explicit("scenario") {
+                if let Some(scenario) = cli.scenario.as_mut() {
+                    if scenario.is_relative() {
+                        *scenario = dir.join(&*scenario);
+                    }
+                }
+            }
+            if !explicit("baseline") {
+                if let Some(baseline) = cli.baseline.as_mut() {
+                    let candidate = std::path::Path::new(baseline);
+                    if candidate.is_relative() {
+                        *baseline = dir.join(candidate).to_string_lossy().into_owned();
+                    }
+                }
+            }
+        }
     }
     if cli.no_http2 {
         cli.http2 = false;
@@ -155,7 +195,7 @@ async fn run() -> Result<ExitCode> {
         }
     }
 
-    let checks = threshold::parse_all(&cli.fail_on)?;
+    let checks = threshold::parse_all(&cli.fail_on).map_err(usage)?;
 
     if let Some(total) = cli.shard_total {
         let index = cli.shard_index.unwrap_or(0);
@@ -213,9 +253,9 @@ async fn run() -> Result<ExitCode> {
     }
 
     let raw = cli.target.clone().expect("target checked above");
-    let target = guard::validate(&raw)?;
-    guard::enforce_caps(&cli)?;
-    guard::authorize(&target, cli.assume_authorized)?;
+    let target = guard::validate(&raw).map_err(usage)?;
+    guard::enforce_caps(&cli).map_err(usage)?;
+    guard::authorize(&target, cli.assume_authorized).map_err(usage)?;
 
     let mut cfg = engine::Config::from_cli(&cli, &target)?;
     if cfg.interruptible() {
@@ -469,6 +509,21 @@ fn child_args(
     if cli.http2 {
         args.push("--http2".to_owned());
     }
+    if cli.no_http2 {
+        args.push("--no-http2".to_owned());
+    }
+    if let Some(slo) = &cli.slo {
+        args.push("--slo".to_owned());
+        args.push(slo.clone());
+        if let Some(min) = cli.rate_min {
+            args.push("--rate-min".to_owned());
+            args.push(min.to_string());
+        }
+        if let Some(max) = cli.rate_max {
+            args.push("--rate-max".to_owned());
+            args.push(max.to_string());
+        }
+    }
     if cli.transport != lat::cli::Transport::Hyper {
         args.push("--transport".to_owned());
         args.push(
@@ -570,12 +625,12 @@ async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
         })
         .unwrap_or_default();
     let target = if addrs.is_empty() {
-        guard::validate(&raw)?
+        guard::validate(&raw).map_err(usage)?
     } else {
-        guard::validate_pinned(&raw, addrs)?
+        guard::validate_pinned(&raw, addrs).map_err(usage)?
     };
-    guard::enforce_caps(&cli)?;
-    guard::authorize(&target, authorized && cli.assume_authorized)?;
+    guard::enforce_caps(&cli).map_err(usage)?;
+    guard::authorize(&target, authorized && cli.assume_authorized).map_err(usage)?;
     let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
     let deadline = Instant::now()
         .checked_add(cfg.duration)
@@ -597,6 +652,14 @@ async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
     Ok(())
 }
 
+struct CleanupDir(std::path::PathBuf);
+
+impl Drop for CleanupDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode> {
     if cli.shards > 32 {
         bail!("--shards accepts at most 32 local processes");
@@ -611,9 +674,9 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
         .target
         .clone()
         .ok_or_else(|| anyhow::anyhow!("--shards needs a target URL"))?;
-    let target = guard::validate(&raw)?;
-    guard::enforce_caps(&cli)?;
-    guard::authorize(&target, cli.assume_authorized)?;
+    let target = guard::validate(&raw).map_err(usage)?;
+    guard::enforce_caps(&cli).map_err(usage)?;
+    guard::authorize(&target, cli.assume_authorized).map_err(usage)?;
 
     if let Some(rate) = cli.rate {
         if rate < cli.shards as u64 {
@@ -630,6 +693,7 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
         .join("shards")
         .join(std::process::id().to_string());
     std::fs::create_dir_all(&dir)?;
+    let _cleanup = CleanupDir(dir.clone());
 
     let mut children = Vec::new();
     for index in 0..cli.shards {
@@ -706,12 +770,7 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
     let cfg = Arc::new(engine::Config::from_cli(&cli, &target)?);
     let _ = report::log_run_start(&target, &cfg);
     record_run(&cli, &target, &cfg, &summary);
-    report::print_text(&target, &cfg, &summary);
-    if let Some(path) = cli.baseline.as_deref() {
-        for line in report::compare_baseline(path, &summary)? {
-            println!("{line}");
-        }
-    }
+    let stdout_json = cli.json.as_deref() == Some("-");
     if let Some(path) = cli.json.as_deref() {
         report::write_json(path, &target, &cfg, &summary)?;
     }
@@ -724,6 +783,18 @@ async fn run_sharded(cli: Cli, checks: Vec<threshold::Check>) -> Result<ExitCode
     if let Some(path) = cli.junit.as_deref() {
         let breaches = threshold::evaluate(&checks, &summary);
         report::write_junit(path, &summary, &breaches, &[])?;
+    }
+    if let Some(path) = cli.baseline.as_deref() {
+        for line in report::compare_baseline(path, &summary)? {
+            if stdout_json {
+                eprintln!("{line}");
+            } else {
+                println!("{line}");
+            }
+        }
+    }
+    if !stdout_json {
+        report::print_text(&target, &cfg, &summary);
     }
     let _ = report::log_run_end(&target, &summary);
     Ok(report_breaches(&checks, &summary))

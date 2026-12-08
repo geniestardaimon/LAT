@@ -391,6 +391,9 @@ fn visible_value(form: &FormState, index: usize, width: usize) -> String {
         toggle_label(form.cookie_jar, "on", "off")
     } else if index == START_FIELD {
         "[ start the run ]".to_owned()
+    } else if matches!(index, 17 | 21 | 22) && form.active != index && !form.text(index).is_empty()
+    {
+        "******** (set)".to_owned()
     } else {
         form.text(index).to_owned()
     };
@@ -417,12 +420,19 @@ fn toggle_label(on: bool, yes: &str, no: &str) -> String {
 }
 
 fn truncate(raw: &str, width: usize) -> String {
-    let mut chars: Vec<char> = raw.chars().take(width).collect();
-    if raw.chars().count() > width && !chars.is_empty() {
-        let last = chars.len() - 1;
-        chars[last] = '…';
+    use unicode_width::UnicodeWidthChar;
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in raw.chars() {
+        let cell = ch.width().unwrap_or(0);
+        if used + cell > width {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+        used += cell;
     }
-    chars.into_iter().collect()
+    out
 }
 
 pub fn draw(frame: &mut Frame, form: &FormState) {
@@ -539,6 +549,12 @@ mod tests {
             target: "http://127.0.0.1:8080/".to_owned(),
             ..FormData::default()
         })
+    }
+
+    #[test]
+    fn truncate_counts_display_cells() {
+        assert_eq!(truncate("漢字", 3), "漢…");
+        assert_eq!(truncate("abc", 3), "abc");
     }
 
     fn render(form: &FormState) -> String {

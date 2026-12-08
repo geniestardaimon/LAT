@@ -77,6 +77,7 @@ struct App {
     outcome: Option<Outcome>,
     checks: Vec<Check>,
     message: Option<String>,
+    delete_arm: Option<String>,
     quit: bool,
 }
 
@@ -103,6 +104,7 @@ impl App {
             outcome: None,
             checks,
             message: None,
+            delete_arm: None,
             quit: false,
         }
     }
@@ -214,7 +216,29 @@ impl App {
             }
             KeyCode::Enter => self.load_selected(profiles, false),
             KeyCode::Char('r') if !profiles && !ctrl => self.load_selected(false, true),
-            _ => {}
+            KeyCode::Char('d') if profiles && !ctrl => {
+                let Some(name) = self.profiles.profiles.keys().nth(self.list_index).cloned() else {
+                    self.message = Some("no saved profiles yet".to_owned());
+                    return;
+                };
+                if self.delete_arm.as_deref() == Some(name.as_str()) {
+                    self.profiles.profiles.remove(&name);
+                    self.delete_arm = None;
+                    match form::save_profiles(&self.profiles) {
+                        Ok(()) => {
+                            self.message = Some(format!("deleted profile '{name}'"));
+                            self.reload_profiles();
+                        }
+                        Err(err) => self.message = Some(format!("delete failed: {err:#}")),
+                    }
+                } else {
+                    self.delete_arm = Some(name.clone());
+                    self.message = Some(format!("press d again to delete '{name}'"));
+                }
+            }
+            _ => {
+                self.delete_arm = None;
+            }
         }
     }
 
@@ -248,6 +272,13 @@ impl App {
     }
 
     fn confirm_key(&mut self, key: KeyEvent, ctrl: bool) {
+        if ctrl && key.code == KeyCode::Char('c') {
+            self.pending = None;
+            self.confirm_input.clear();
+            self.screen = Screen::Setup;
+            self.message = Some("authorization cancelled".to_owned());
+            return;
+        }
         match key.code {
             KeyCode::Esc => {
                 self.pending = None;
@@ -296,6 +327,12 @@ impl App {
                         return;
                     }
                 };
+                if self.profiles.profiles.contains_key(&name) {
+                    self.message = Some(format!(
+                        "profile '{name}' already exists; choose another name"
+                    ));
+                    return;
+                }
                 let (data, removed) = data.storage_safe();
                 self.profiles.profiles.insert(name.clone(), data);
                 match form::save_profiles(&self.profiles) {
@@ -598,10 +635,14 @@ impl App {
 
     fn reload_profiles(&mut self) {
         self.profiles = form::load_profiles();
+        self.list_index = self
+            .list_index
+            .min(self.profiles.profiles.len().saturating_sub(1));
     }
 
     fn reload_runs(&mut self) {
         self.runs = form::load_runs();
+        self.list_index = self.list_index.min(self.runs.len().saturating_sub(1));
     }
 
     fn breaches(&self) -> Vec<String> {
