@@ -46,24 +46,35 @@ pub fn data_dir() -> PathBuf {
 
 /// Read a local state file with an explicit byte ceiling.
 pub fn read_limited(path: &Path, max_bytes: u64) -> Result<String> {
-    let metadata =
-        std::fs::metadata(path).with_context(|| format!("could not stat {}", path.display()))?;
+    // Refuse a symlink outright: the size checks below must describe the file
+    // that is actually read, not the link target.
+    let metadata = std::fs::symlink_metadata(path)
+        .with_context(|| format!("could not stat {}", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        bail!("{} is a symlink; refusing to read it", path.display());
+    }
     if !metadata.is_file() {
         bail!("{} is not a regular file", path.display());
     }
-    if metadata.len() > max_bytes {
-        bail!(
-            "{} is {} bytes; the limit is {} bytes",
-            path.display(),
-            metadata.len(),
-            max_bytes
-        );
-    }
-    let mut file =
+    let file =
         std::fs::File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    if !file
+        .metadata()
+        .with_context(|| format!("could not stat {}", path.display()))?
+        .is_file()
+    {
+        bail!("{} is not a regular file", path.display());
+    }
+    // Read one byte past the ceiling instead of trusting a size raced between
+    // stat and read; a growing or special file can no longer bypass the cap.
     let mut raw = String::new();
-    file.read_to_string(&mut raw)
+    let read = file
+        .take(max_bytes.saturating_add(1))
+        .read_to_string(&mut raw)
         .with_context(|| format!("could not read {}", path.display()))?;
+    if read as u64 > max_bytes {
+        bail!("{} exceeds the {} byte limit", path.display(), max_bytes);
+    }
     Ok(raw)
 }
 

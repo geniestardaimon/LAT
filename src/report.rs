@@ -20,7 +20,7 @@ pub fn print_text(target: &Target, cfg: &Config, summary: &Summary) {
         "LAT {} - authorized load analysis",
         env!("CARGO_PKG_VERSION")
     );
-    println!("target      {}", sanitize(target.url.as_str()));
+    println!("target      {}", redact_url(target.url.as_str()));
     println!("mode        {}", cfg.mode_label());
     println!("manifest    {}", &manifest(target, cfg).config_sha256[..12]);
     println!("elapsed     {:.2}s", summary.elapsed_s);
@@ -48,6 +48,9 @@ pub fn print_text(target: &Target, cfg: &Config, summary: &Summary) {
             summary.checks_failed,
             summary.check_failure_rate_percent()
         );
+    }
+    if summary.capture_errors > 0 {
+        println!("captures    {} failed", summary.capture_errors);
     }
     println!("rate        {:.1} req/s", summary.rps);
     println!("throughput  {}", throughput_label(summary.throughput_mib_s));
@@ -136,6 +139,29 @@ pub fn redact_url(raw: &str) -> String {
             if parsed.query().is_some() {
                 parsed.set_query(Some("<redacted>"));
             }
+            if let Some(segments) = parsed.path_segments() {
+                let mut redact_next = false;
+                let mut cleaned = Vec::new();
+                let mut changed = false;
+                for segment in segments {
+                    let lower = segment.to_ascii_lowercase();
+                    let marker = matches!(
+                        lower.as_str(),
+                        "key" | "token" | "secret" | "password" | "signature" | "auth" | "apikey"
+                    );
+                    let sensitive = redact_next || looks_like_secret(segment);
+                    redact_next = marker;
+                    if sensitive {
+                        cleaned.push("<redacted>".to_owned());
+                        changed = true;
+                    } else {
+                        cleaned.push(segment.to_owned());
+                    }
+                }
+                if changed {
+                    parsed.set_path(&format!("/{}", cleaned.join("/")));
+                }
+            }
             parsed.set_fragment(None);
             let _ = parsed.set_username("");
             let _ = parsed.set_password(None);
@@ -143,6 +169,20 @@ pub fn redact_url(raw: &str) -> String {
         }
         Err(_) => sanitize(raw),
     }
+}
+
+fn looks_like_secret(segment: &str) -> bool {
+    let long = segment.len() >= 24
+        && segment
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        && segment.chars().any(|ch| ch.is_ascii_digit())
+        && segment.chars().any(|ch| ch.is_ascii_alphabetic());
+    let prefixed = segment.len() >= 16
+        && ["sk_", "ghp_", "gho_", "AKIA", "xoxb-"]
+            .iter()
+            .any(|prefix| segment.starts_with(prefix));
+    long || prefixed
 }
 
 #[derive(Serialize)]
@@ -172,13 +212,23 @@ struct Fingerprint<'a> {
     duration_ms: u64,
     timeout_ms: u64,
     http2: bool,
+    transport: String,
+    poisson: bool,
+    ws: bool,
+    sse: bool,
+    insecure: bool,
+    ca_cert: bool,
+    client_cert: bool,
     header_names: Vec<&'a str>,
     body_len: usize,
     scenario: Option<(String, usize)>,
+    scenario_sha256: Option<String>,
     proxy: bool,
     auth: bool,
     cookie_jar: bool,
     pinned_addrs: usize,
+    agents: usize,
+    slo_bounds: Option<(f64, f64)>,
 }
 
 pub fn unix_now() -> u64 {
@@ -199,16 +249,46 @@ pub fn manifest(target: &Target, cfg: &Config) -> Manifest {
         duration_ms: cfg.duration.as_millis().min(u64::MAX as u128) as u64,
         timeout_ms: cfg.timeout.as_millis().min(u64::MAX as u128) as u64,
         http2: cfg.http2_only,
+        transport: format!("{:?}", cfg.transport),
+        poisson: cfg.poisson,
+        ws: cfg.ws,
+        sse: cfg.sse,
+        insecure: cfg.tls.insecure,
+        ca_cert: cfg.tls.ca_cert.is_some(),
+        client_cert: cfg.tls.client_cert.is_some(),
         header_names: cfg.headers.iter().map(|(name, _)| name.as_str()).collect(),
         body_len: cfg.body.len(),
         scenario: cfg
             .plan
             .as_ref()
             .map(|plan| (sanitize(&plan.name), plan.steps.len())),
+        scenario_sha256: cfg.plan.as_ref().map(|plan| {
+            let mut digest = Sha256::new();
+            digest.update(plan.name.as_bytes());
+            for step in &plan.steps {
+                digest.update(b"\0");
+                digest.update(step.name.as_bytes());
+                digest.update(b"\0");
+                digest.update(step.method.to_string().as_bytes());
+                digest.update(b"\0");
+                digest.update(step.uri.as_bytes());
+                digest.update(b"\0");
+                digest.update(step.body.as_bytes());
+                for (name, value) in &step.headers {
+                    digest.update(name.as_bytes());
+                    digest.update(b":");
+                    digest.update(value.as_bytes());
+                }
+            }
+            let digest = digest.finalize();
+            digest.iter().map(|byte| format!("{byte:02x}")).collect()
+        }),
         proxy: cfg.proxy.is_some(),
         auth: cfg.auth.is_some(),
         cookie_jar: cfg.cookies.is_some(),
         pinned_addrs: cfg.pinned.len(),
+        agents: cfg.agents.len(),
+        slo_bounds: cfg.slo.as_ref().map(|slo| (slo.min, slo.max)),
     };
     let bytes = serde_json::to_vec(&fingerprint).unwrap_or_default();
     let digest = Sha256::digest(&bytes);
@@ -217,7 +297,7 @@ pub fn manifest(target: &Target, cfg: &Config) -> Manifest {
         tool: "lat",
         version: env!("CARGO_PKG_VERSION"),
         config_sha256,
-        started_unix: unix_now(),
+        started_unix: cfg.started_unix,
     }
 }
 
@@ -260,12 +340,18 @@ pub fn write_junit(
 ) -> Result<()> {
     let mut cases = String::new();
     let mut failures = 0usize;
+    let mut used_rules = vec![false; per_step.len()];
     for step in &summary.steps {
-        let mut reasons: Vec<String> = per_step
+        let mut reasons: Vec<String> = Vec::new();
+        if let Some(index) = per_step
             .iter()
-            .filter(|(name, _)| name == &step.name)
-            .flat_map(|(_, rules)| rules.clone())
-            .collect();
+            .enumerate()
+            .position(|(index, (name, _))| !used_rules[index] && name == &step.name)
+        {
+            used_rules[index] = true;
+            reasons = per_step[index].1.clone();
+        }
+        let case_time = step.latency_ms.p50 / 1000.0;
         if step.checks_failed > 0 {
             reasons.push(format!("{} check failures", step.checks_failed));
         }
@@ -276,7 +362,7 @@ pub fn write_junit(
             cases.push_str(&format!(
                 "    <testcase classname=\"step\" name=\"{}\" time=\"{:.3}\"/>\n",
                 esc(&sanitize(&step.name)),
-                summary.elapsed_s
+                case_time
             ));
         } else {
             failures += 1;
@@ -285,7 +371,7 @@ pub fn write_junit(
             cases.push_str(&format!(
                 "    <testcase classname=\"step\" name=\"{}\" time=\"{:.3}\">\n      <failure message=\"{message}\">{}</failure>\n    </testcase>\n",
                 esc(&sanitize(&step.name)),
-                summary.elapsed_s,
+                case_time,
                 esc(&body)
             ));
         }
@@ -330,46 +416,60 @@ pub struct Snapshot {
     pub version: String,
     pub rps: f64,
     pub p50: f64,
+    pub p90: f64,
     pub p99: f64,
     pub p999: f64,
     pub error_rate: f64,
-    pub checks_failed: f64,
+    pub server_error_rate: f64,
+    pub completed: f64,
+    pub check_rate: f64,
 }
 
 pub fn read_snapshot(path: &str) -> Result<Snapshot> {
-    const MAX_REPORT_BYTES: u64 = 32 * 1024 * 1024;
+    use crate::limits::MAX_REPORT_BYTES;
     let raw = crate::paths::read_limited(std::path::Path::new(path), MAX_REPORT_BYTES)
         .with_context(|| format!("could not read the report {path}"))?;
     let value: serde_json::Value =
         serde_json::from_str(&raw).with_context(|| format!("report {path} is not valid JSON"))?;
+    let tool = value
+        .get("tool")
+        .and_then(serde_json::Value::as_str)
+        .with_context(|| format!("report {path} has no tool field"))?
+        .to_owned();
+    if tool != "lat" {
+        anyhow::bail!("{path} is not a LAT report (tool is '{tool}')");
+    }
+    let version = value
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .filter(|version| !version.is_empty())
+        .with_context(|| format!("report {path} has no version field"))?
+        .to_owned();
     let summary = value
         .get("summary")
-        .ok_or_else(|| anyhow::anyhow!("report {path} has no summary object"))?;
-    let number = |key: &str| summary.get(key).and_then(serde_json::Value::as_f64);
+        .and_then(serde_json::Value::as_object)
+        .with_context(|| format!("report {path} has no summary object"))?;
+    let number = |key: &str| {
+        summary
+            .get(key)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite())
+            .with_context(|| format!("report {path} has no numeric summary.{key}"))
+    };
     let nested = |outer: &str, inner: &str| {
         summary
             .get(outer)
             .and_then(|value| value.get(inner))
             .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite())
     };
-    let text = |key: &str| {
-        value
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("unknown")
-            .to_owned()
-    };
-    Ok(Snapshot {
-        tool: text("tool"),
-        version: text("version"),
-        rps: number("rps").unwrap_or(0.0),
-        p50: nested("latency_ms", "p50").unwrap_or(0.0),
-        p99: nested("latency_ms", "p99").unwrap_or(0.0),
-        p999: nested("latency_ms", "p99_9")
-            .or_else(|| nested("latency_ms", "p999"))
-            .unwrap_or(0.0),
-        error_rate: number("error_rate").unwrap_or_else(|| {
-            let attempted = number("attempted").unwrap_or(0.0);
+    let attempted = number("attempted")?.max(0.0);
+    let completed = number("completed")?.max(0.0);
+    let p99 = nested("latency_ms", "p99")
+        .with_context(|| format!("report {path} has no latency_ms.p99 percentile"))?;
+    let error_rate = match number("error_rate") {
+        Ok(value) => value,
+        Err(_) => {
             let errors =
                 number("transport_errors").unwrap_or(0.0) + number("http_errors").unwrap_or(0.0);
             if attempted > 0.0 {
@@ -377,12 +477,45 @@ pub fn read_snapshot(path: &str) -> Result<Snapshot> {
             } else {
                 0.0
             }
-        }),
-        checks_failed: number("checks_failed").unwrap_or(0.0),
+        }
+    };
+    let server_error_rate = {
+        let errors = number("server_errors").unwrap_or(0.0);
+        if attempted > 0.0 {
+            errors * 100.0 / attempted
+        } else {
+            0.0
+        }
+    };
+    let check_rate = {
+        let checks = number("checks_failed").unwrap_or(0.0);
+        if completed > 0.0 {
+            checks * 100.0 / completed
+        } else {
+            0.0
+        }
+    };
+    Ok(Snapshot {
+        tool,
+        version,
+        rps: number("rps")?.max(0.0),
+        p50: nested("latency_ms", "p50").unwrap_or(0.0),
+        p90: nested("latency_ms", "p90").unwrap_or(0.0),
+        p99,
+        p999: nested("latency_ms", "p99_9")
+            .or_else(|| nested("latency_ms", "p999"))
+            .unwrap_or(0.0),
+        error_rate,
+        server_error_rate,
+        completed,
+        check_rate,
     })
 }
 
 pub fn compare_reports(base: &str, current: &str, tolerance: f64) -> Result<(Vec<String>, bool)> {
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        anyhow::bail!("--tolerance must be a finite, non-negative percentage");
+    }
     let old = read_snapshot(base)?;
     let new = read_snapshot(current)?;
     let mut lines = vec![format!(
@@ -400,8 +533,16 @@ pub fn compare_reports(base: &str, current: &str, tolerance: f64) -> Result<(Vec
         } else {
             (after - before) / before * 100.0
         };
+        // A zero baseline has no percentage change. Decide from direction:
+        // for latency-like metrics any increase is bad; for throughput-like
+        // metrics only a decrease is bad. This also keeps rps=0 -> rps=50 from
+        // being reported as a regression.
         let bad = if !change.is_finite() {
-            after.abs() > f64::EPSILON
+            if worse_is_higher {
+                after > before
+            } else {
+                after < before
+            }
         } else if worse_is_higher {
             change > tolerance
         } else {
@@ -422,10 +563,19 @@ pub fn compare_reports(base: &str, current: &str, tolerance: f64) -> Result<(Vec
     };
     row("rps", old.rps, new.rps, "", false);
     row("p50", old.p50, new.p50, "ms", true);
+    row("p90", old.p90, new.p90, "ms", true);
     row("p99", old.p99, new.p99, "ms", true);
     row("p99.9", old.p999, new.p999, "ms", true);
     row("error-rate", old.error_rate, new.error_rate, "%", true);
-    row("checks", old.checks_failed, new.checks_failed, "", true);
+    row(
+        "server-err",
+        old.server_error_rate,
+        new.server_error_rate,
+        "%",
+        true,
+    );
+    row("completed", old.completed, new.completed, "", false);
+    row("check-rate", old.check_rate, new.check_rate, "%", true);
     lines.push(format!(
         "tolerance   {tolerance:.1}%  ({})",
         if regressed {
@@ -597,6 +747,12 @@ pub fn write_html(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
             ));
         }
         html.push_str("</tbody>\n</table>\n");
+        if summary.timeline.len() > 5000 {
+            html.push_str(&format!(
+                "<p class=\"truncated\">timeline truncated: showing the first 5,000 of {} rows</p>\n",
+                summary.timeline.len()
+            ));
+        }
     }
 
     html.push_str(&format!(
@@ -616,7 +772,7 @@ pub fn write_html(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
 }
 
 pub fn compare_baseline(path: &str, summary: &Summary) -> Result<Vec<String>> {
-    const MAX_BASELINE_BYTES: u64 = 8 * 1024 * 1024;
+    use crate::limits::MAX_BASELINE_BYTES;
     let raw = crate::paths::read_limited(std::path::Path::new(path), MAX_BASELINE_BYTES)
         .with_context(|| format!("could not read the baseline {path}"))?;
     let value: serde_json::Value =
@@ -730,6 +886,50 @@ pub fn log_run_end(target: &Target, summary: &Summary) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_report(tag: &str, body: &str) -> String {
+        let mut path = std::env::temp_dir();
+        path.push(format!("lat-report-{}-{tag}.json", std::process::id()));
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn sample_report(rps: f64, p99: f64) -> String {
+        format!(
+            r#"{{"tool":"lat","version":"3.1.0","summary":{{"attempted":10,"completed":10,"rps":{rps},"server_errors":0,"checks_failed":0,"transport_errors":0,"http_errors":0,"latency_ms":{{"p50":1.0,"p90":1.5,"p99":{p99},"p99_9":3.0}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn redacts_secret_path_segments() {
+        let redacted = redact_url("https://example.test/key/SUPERSECRET/rest?token=abc");
+        assert!(!redacted.contains("SUPERSECRET"));
+        assert!(!redacted.contains("token=abc"));
+        assert!(redacted.contains("redacted"));
+    }
+
+    #[test]
+    fn zero_baseline_throughput_is_not_a_regression() {
+        let base = temp_report("base", &sample_report(0.0, 2.0));
+        let current = temp_report("current", &sample_report(50.0, 2.0));
+        let (_, regressed) = compare_reports(&base, &current, 5.0).unwrap();
+        assert!(!regressed, "0 -> 50 rps must not be a regression");
+    }
+
+    #[test]
+    fn tolerance_covers_small_latency_changes() {
+        let base = temp_report("base2", &sample_report(50.0, 2.0));
+        let current = temp_report("current2", &sample_report(50.0, 2.05));
+        let (_, regressed) = compare_reports(&base, &current, 10.0).unwrap();
+        assert!(!regressed);
+        assert!(compare_reports(&base, &current, f64::NAN).is_err());
+    }
+
+    #[test]
+    fn rejects_a_foreign_report() {
+        let path = temp_report("foreign", r#"{"tool":"other","version":"1"}"#);
+        assert!(read_snapshot(&path).is_err());
+    }
 
     #[test]
     fn html_escapes_user_controlled_text() {

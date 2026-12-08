@@ -41,7 +41,7 @@ pub fn draw(
         Line::from(vec![
             Span::raw(format!(
                 "target {}   |   {}   |   {}",
-                crate::report::sanitize(target.url.as_str()),
+                crate::report::redact_url(target.url.as_str()),
                 cfg.mode_label(),
                 cfg.protocol_label()
             )),
@@ -209,6 +209,7 @@ mod tests {
             body: bytes::Bytes::new(),
             timeout: Duration::from_secs(1),
             duration: Duration::from_secs(5),
+            started_unix: 0,
             mode: Mode::Closed { concurrency: 1 },
             plan: None,
             http2_only: false,

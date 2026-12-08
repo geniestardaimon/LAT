@@ -1,7 +1,7 @@
 # LAT Measurement Contract v1
 
 Frozen at 1.0.0. Anything described here is a compatibility promise for the
-`1.x` and `2.x` lines. Additions are allowed in minor releases; removals or
+`2.x` and `3.x` lines. Additions are allowed in minor releases; removals or
 meaning changes require a new major version.
 
 ## Scope
@@ -100,8 +100,9 @@ Windows, Linux and macOS with `cargo deny check`.
 
 - Exit code 130 reports an operator interrupt (Ctrl-C) with a partial summary.
 - Exit code 64 reports a CLI usage error, distinct from a threshold breach (2).
-- queue_ms is deprecated and always zero; it is published for schema compatibility until the next
-  major version removes it. The queue histogram was
+- queue_ms is deprecated: closed-loop runs publish zero, open-loop runs publish the scheduler lag
+  at dispatch. It is kept for schema compatibility until the next major version removes it; new
+  consumers must not rely on it. The queue histogram was
   removed, so closed-loop corrected latency equals request latency. Percentiles are
   interval-based in both modes.
 - Sharded runs merge interval histograms sample by sample; the timeline keeps one row per

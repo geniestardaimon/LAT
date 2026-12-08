@@ -93,10 +93,9 @@ pub struct Plan {
 
 impl Plan {
     pub fn load(path: &Path, target: &Target, cli: &Cli) -> Result<Self> {
-        const MAX_SCENARIO_BYTES: u64 = 16 * 1024 * 1024;
         let metadata = std::fs::metadata(path)
             .with_context(|| format!("could not read scenario {}", path.display()))?;
-        if metadata.len() > MAX_SCENARIO_BYTES {
+        if metadata.len() > crate::limits::MAX_SCENARIO_BYTES {
             bail!("scenario {} is larger than 16 MiB", path.display());
         }
         let raw = std::fs::read_to_string(path)
@@ -114,7 +113,7 @@ impl Plan {
         if file.steps.is_empty() {
             bail!("scenario needs at least one step");
         }
-        if file.steps.len() > 1_000 {
+        if file.steps.len() > crate::limits::MAX_RAMP_STAGES {
             bail!("scenario has too many steps (limit 1000)");
         }
         let base = target

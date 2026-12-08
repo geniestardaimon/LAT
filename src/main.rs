@@ -230,7 +230,7 @@ async fn run() -> Result<ExitCode> {
         eprintln!(
             "lat {} - {} | {} | {}",
             env!("CARGO_PKG_VERSION"),
-            target.url,
+            report::redact_url(target.url.as_str()),
             cfg.mode_label(),
             cfg.protocol_label()
         );
@@ -542,7 +542,7 @@ async fn run_shard(mut cli: Cli, index: usize, total: usize) -> Result<()> {
         .context("duration is too large")?;
     let data = engine::run_data(cfg, deadline, None, true).await?;
     let report = lat::shard::ShardReport::from_parts(
-        target.url.as_str(),
+        &report::redact_url(target.url.as_str()),
         data.summary.elapsed_s,
         data.summary.dropped,
         &data.stats,

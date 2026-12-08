@@ -562,7 +562,21 @@ pub fn archive_run(
     config: &FormData,
     summary: &Summary,
 ) -> Result<PathBuf> {
-    let path = runs_dir().join(format!("{}.json", now_millis()));
+    let dir = runs_dir();
+    let base = now_millis();
+    let mut suffix = 0u64;
+    let path = loop {
+        let name = if suffix == 0 {
+            format!("{base}.json")
+        } else {
+            format!("{base}-{suffix}.json")
+        };
+        let candidate = dir.join(name);
+        if !candidate.exists() {
+            break candidate;
+        }
+        suffix += 1;
+    };
     archive_run_to(&path, target, mode, config, summary)
 }
 
@@ -618,6 +632,7 @@ fn prune_archives(dir: Option<&Path>) {
                 && path
                     .file_stem()
                     .and_then(|stem| stem.to_str())
+                    .and_then(|stem| stem.split('-').next())
                     .is_some_and(|stem| {
                         !stem.is_empty() && stem.chars().all(|c| c.is_ascii_digit())
                     })

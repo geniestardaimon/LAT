@@ -302,6 +302,7 @@ mod tests {
             http_errors: 2,
             ok: 9,
             checks_failed: 2,
+            capture_errors: 0,
             bytes: 0,
             rps: 1.0,
             latency_ms: crate::metrics::Percentiles {

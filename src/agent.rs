@@ -81,6 +81,8 @@ pub struct Report {
     #[serde(default)]
     pub checks_failed: u64,
     #[serde(default)]
+    pub capture_errors: u64,
+    #[serde(default)]
     pub bytes: u64,
     #[serde(default)]
     pub latency: String,
@@ -104,6 +106,7 @@ impl Report {
             http_errors: stats.http_errors,
             server_errors: stats.server_errors,
             checks_failed: stats.checks_failed,
+            capture_errors: stats.capture_errors,
             bytes: stats.bytes,
             latency: encode_hist(&stats.latency_us)?,
             ttfb: encode_hist(&stats.ttfb_us)?,
@@ -124,6 +127,7 @@ impl Report {
         stats.http_errors = self.http_errors;
         stats.server_errors = self.server_errors;
         stats.checks_failed = self.checks_failed;
+        stats.capture_errors = self.capture_errors;
         stats.bytes = self.bytes;
         stats.latency_us = decode_hist(&self.latency)?;
         stats.ttfb_us = decode_hist(&self.ttfb)?;
@@ -309,6 +313,7 @@ impl Report {
             http_errors: 0,
             server_errors: 0,
             checks_failed: 0,
+            capture_errors: 0,
             bytes: 0,
             latency: String::new(),
             ttfb: String::new(),

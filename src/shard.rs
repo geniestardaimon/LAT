@@ -6,12 +6,32 @@ use hdrhistogram::serialization::{Deserializer, Serializer, V2Serializer};
 use hdrhistogram::Histogram;
 use serde::{Deserialize, Serialize};
 
+/// Serializes histogram blobs as base64 strings instead of JSON number arrays
+/// (which expand four to six times and can push a long run past the 16 MiB
+/// state cap).
+mod base64_bytes {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        STANDARD.decode(text).map_err(serde::de::Error::custom)
+    }
+}
+
 use crate::metrics::{summarize, Percentiles, Sample, StepSummary, Summary, WorkerStats};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SampleBlob {
     pub sample: Sample,
+    #[serde(with = "base64_bytes")]
     pub latency: Vec<u8>,
+    #[serde(with = "base64_bytes")]
     pub corrected: Vec<u8>,
 }
 
@@ -26,11 +46,17 @@ pub struct ShardStats {
     pub server_errors: u64,
     #[serde(default)]
     pub checks_failed: u64,
+    #[serde(default)]
+    pub capture_errors: u64,
     pub ok: u64,
     pub bytes: u64,
+    #[serde(with = "base64_bytes")]
     pub latency: Vec<u8>,
+    #[serde(with = "base64_bytes")]
     pub ttfb: Vec<u8>,
+    #[serde(with = "base64_bytes")]
     pub corrected: Vec<u8>,
+    #[serde(with = "base64_bytes")]
     pub queue: Vec<u8>,
     pub status: BTreeMap<u16, u64>,
     pub steps: Vec<ShardStep>,
@@ -46,9 +72,13 @@ pub struct ShardStep {
     pub http_errors: u64,
     #[serde(default)]
     pub checks_failed: u64,
+    #[serde(default)]
+    pub capture_errors: u64,
     pub ok: u64,
     pub bytes: u64,
+    #[serde(with = "base64_bytes")]
     pub latency: Vec<u8>,
+    #[serde(with = "base64_bytes")]
     pub ttfb: Vec<u8>,
 }
 
@@ -65,9 +95,9 @@ pub struct ShardReport {
 
 pub fn encode(hist: &Histogram<u64>) -> Vec<u8> {
     let mut out = Vec::new();
-    if V2Serializer::new().serialize(hist, &mut out).is_err() {
-        out.clear();
-    }
+    V2Serializer::new()
+        .serialize(hist, &mut out)
+        .expect("serializing an in-memory histogram cannot fail");
     out
 }
 
@@ -121,6 +151,7 @@ impl ShardReport {
                 http_errors: stats.http_errors,
                 server_errors: stats.server_errors,
                 checks_failed: stats.checks_failed,
+                capture_errors: stats.capture_errors,
                 ok: stats.ok,
                 bytes: stats.bytes,
                 latency: encode(&stats.latency_us),
@@ -137,6 +168,7 @@ impl ShardReport {
                         transport_errors: step.transport_errors,
                         http_errors: step.http_errors,
                         checks_failed: step.checks_failed,
+                        capture_errors: step.capture_errors,
                         ok: step.ok,
                         bytes: step.bytes,
                         latency: encode(&step.latency_us),
@@ -164,7 +196,7 @@ impl ShardReport {
 
 fn merge_hist(into: &mut Histogram<u64>, bytes: &[u8]) -> Result<()> {
     if bytes.is_empty() {
-        return Ok(());
+        bail!("a shard histogram payload is empty; refusing to lose samples");
     }
     let hist = decode(bytes)?;
     into.add(&hist)
@@ -222,20 +254,30 @@ pub fn merge(reports: &[ShardReport]) -> Result<Summary> {
                 .saturating_add(step.transport_errors);
             target.http_errors = target.http_errors.saturating_add(step.http_errors);
             target.checks_failed = target.checks_failed.saturating_add(step.checks_failed);
+            target.capture_errors = target.capture_errors.saturating_add(step.capture_errors);
             target.ok = target.ok.saturating_add(step.ok);
             target.bytes = target.bytes.saturating_add(step.bytes);
             merge_hist(&mut target.latency_us, &step.latency)?;
             merge_hist(&mut target.ttfb_us, &step.ttfb)?;
         }
 
-        for (index, blob) in report.timeline.iter().enumerate() {
-            if timeline.len() <= index {
-                timeline.push((
-                    blob.sample.clone(),
-                    Histogram::new(3).expect("valid histogram"),
-                    Histogram::new(3).expect("valid histogram"),
-                ));
-            }
+        for blob in &report.timeline {
+            // Shards can start at different wall times; merge by the absolute
+            // second, never by array position.
+            let index = match timeline
+                .iter()
+                .position(|(sample, _, _)| sample.second == blob.sample.second)
+            {
+                Some(index) => index,
+                None => {
+                    timeline.push((
+                        blob.sample.clone(),
+                        crate::metrics::new_hist(),
+                        crate::metrics::new_hist(),
+                    ));
+                    timeline.len() - 1
+                }
+            };
             let slot = &mut timeline[index];
             slot.0.rps += blob.sample.rps;
             slot.0.completed += blob.sample.completed;
@@ -248,6 +290,7 @@ pub fn merge(reports: &[ShardReport]) -> Result<Summary> {
         }
     }
 
+    timeline.sort_by(|left, right| left.0.second.total_cmp(&right.0.second));
     let elapsed = Duration::from_secs_f64(elapsed_s.max(1e-9));
     let mut summary = summarize(stats, elapsed, dropped);
     summary.timeline = timeline
@@ -272,6 +315,7 @@ pub fn merge(reports: &[ShardReport]) -> Result<Summary> {
             http_errors: merged.http_errors,
             ok: merged.ok,
             checks_failed: merged.checks_failed,
+            capture_errors: merged.capture_errors,
             bytes: merged.bytes,
             rps: merged.completed as f64 / elapsed_s.max(1e-9),
             latency_ms: Percentiles::from_hist_us(&merged.latency_us),
@@ -295,6 +339,28 @@ mod tests {
         stats.corrected_us.record(micros).unwrap();
         stats.queue_us.record(0).unwrap();
         stats
+    }
+
+    #[test]
+    fn histograms_are_base64_strings_on_the_wire() {
+        let report = ShardReport::from_parts("http://x/", 1.0, 0, &stats_with(1_000), &[], &[]);
+        let value = serde_json::to_value(&report).unwrap();
+        assert!(
+            value["stats"]["latency"].is_string(),
+            "latency must be base64 text"
+        );
+        assert!(
+            value["stats"]["queue"].is_string(),
+            "queue must be base64 text"
+        );
+        let decoded: ShardReport = serde_json::from_value(value).unwrap();
+        assert!(decode(&decoded.stats.latency).is_ok());
+    }
+
+    #[test]
+    fn empty_histogram_payload_is_an_error() {
+        let mut stats = WorkerStats::new();
+        assert!(merge_hist(&mut stats.latency_us, &[]).is_err());
     }
 
     #[test]

@@ -180,6 +180,11 @@ const EXCLUSIVE: &[(&str, &str, &str)] = &[
     ),
     (
         "--agents",
+        "--ndjson",
+        "--agents cannot stream per-process NDJSON; drop --ndjson",
+    ),
+    (
+        "--agents",
         "--slo",
         "--agents does not support adaptive rate control",
     ),
@@ -363,6 +368,23 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
         {
             bail!("--raw writes the terminal and JSON report only; drop --prometheus/--ndjson/--csv/--html");
         }
+    }
+
+    // The CSV and HTML reports are built from the sampler timeline, which only
+    // the hyper transport fills. Refuse to write an empty timeline silently.
+    if (cli.transport.is_handwritten() || cli.ws || cli.sse)
+        && (cli.csv.is_some() || cli.html.is_some())
+    {
+        bail!(
+            "--transport {} has no sampler timeline; drop --csv/--html or use the default transport",
+            if cli.transport.is_handwritten() {
+                "raw/fast"
+            } else if cli.ws {
+                "--ws"
+            } else {
+                "--sse"
+            }
+        );
     }
 
     if cli.assume_authorized && !cli.acknowledge_risk {
@@ -625,6 +647,7 @@ mod tests {
                         | "--agents"
                         | "--shards"
                         | "--prometheus"
+                        | "--ndjson"
                 ),
                 "unknown flag in the conflict table: {name}"
             );

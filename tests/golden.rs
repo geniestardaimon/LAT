@@ -28,6 +28,7 @@ fn fixture_summary() -> lat::metrics::Summary {
         http_errors: 0,
         ok: 5,
         checks_failed: 0,
+        capture_errors: 0,
         bytes: 10,
         rps: 0.5,
         latency_ms: Percentiles {

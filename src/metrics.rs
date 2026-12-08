@@ -24,6 +24,7 @@ pub struct WorkerStats {
     pub server_errors: u64,
     pub ok: u64,
     pub checks_failed: u64,
+    pub capture_errors: u64,
     pub bytes: u64,
     pub latency_us: Histogram<u64>,
     pub ttfb_us: Histogram<u64>,
@@ -48,6 +49,7 @@ impl WorkerStats {
             server_errors: 0,
             ok: 0,
             checks_failed: 0,
+            capture_errors: 0,
             bytes: 0,
             latency_us: new_hist(),
             ttfb_us: new_hist(),
@@ -155,6 +157,7 @@ impl WorkerStats {
         self.server_errors = self.server_errors.saturating_add(other.server_errors);
         self.ok = self.ok.saturating_add(other.ok);
         self.checks_failed = self.checks_failed.saturating_add(other.checks_failed);
+        self.capture_errors = self.capture_errors.saturating_add(other.capture_errors);
         self.bytes = self.bytes.saturating_add(other.bytes);
         let _ = self.latency_us.add(&other.latency_us);
         let _ = self.ttfb_us.add(&other.ttfb_us);
@@ -264,6 +267,8 @@ pub struct StepSummary {
     pub http_errors: u64,
     pub ok: u64,
     pub checks_failed: u64,
+    #[serde(default)]
+    pub capture_errors: u64,
     pub bytes: u64,
     pub rps: f64,
     pub latency_ms: Percentiles,
@@ -301,6 +306,8 @@ pub struct Summary {
     pub queue_ms: Percentiles,
     pub status_codes: BTreeMap<String, u64>,
     pub checks_failed: u64,
+    #[serde(default)]
+    pub capture_errors: u64,
     pub timeline: Vec<Sample>,
     pub steps: Vec<StepSummary>,
 }
@@ -369,6 +376,7 @@ pub fn summarize(stats: WorkerStats, elapsed: Duration, dropped: u64) -> Summary
         queue_ms: Percentiles::from_hist_us(&stats.queue_us),
         status_codes,
         checks_failed: stats.checks_failed,
+        capture_errors: stats.capture_errors,
         timeline: Vec::new(),
         steps: Vec::new(),
     }

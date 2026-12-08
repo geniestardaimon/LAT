@@ -16,6 +16,10 @@ pub const MAX_WORKERS: usize = 256;
 pub const MAX_DURATION: Duration = Duration::from_secs(600);
 /// Longest accepted `--timeout`.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
+/// JSON report read back by `compare`.
+pub const MAX_REPORT_BYTES: u64 = 32 * 1024 * 1024;
+/// Baseline summary read by `--baseline`.
+pub const MAX_BASELINE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// State files read back by the tool (config, profiles, archives).
 pub const MAX_STATE_BYTES: u64 = 16 * 1024 * 1024;

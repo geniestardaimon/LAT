@@ -129,16 +129,23 @@ pub fn render(summary: &Summary) -> String {
         "# HELP lat_bytes_total Response bytes received.\n# TYPE lat_bytes_total counter\nlat_bytes_total {}\n",
         summary.bytes
     ));
+    // The dashboard plots this as an instantaneous rate; use the latest
+    // sampler window rather than the run-average when a timeline exists.
+    let current_rps = summary
+        .timeline
+        .last()
+        .map(|sample| sample.rps)
+        .unwrap_or(summary.rps);
     gauge(
         &mut out,
         "lat_rps",
-        "Requests per second over the measured window.",
-        summary.rps,
+        "Requests per second over the last sampler window.",
+        current_rps,
     );
     gauge(
         &mut out,
         "lat_error_rate_percent",
-        "Transport error rate in percent.",
+        "Transport and HTTP error rate in percent.",
         summary.error_rate_percent(),
     );
     gauge(

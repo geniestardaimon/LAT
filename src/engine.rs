@@ -401,6 +401,8 @@ pub struct Config {
     pub body: Bytes,
     pub timeout: Duration,
     pub duration: Duration,
+    /// Wall-clock second when the run started, written into reports.
+    pub started_unix: u64,
     pub mode: Mode,
     pub plan: Option<Arc<Plan>>,
     pub http2_only: bool,
@@ -494,6 +496,7 @@ impl Config {
             body: Bytes::from(cli.body.clone().unwrap_or_default()),
             timeout: Duration::from_secs(cli.timeout.max(1)),
             duration,
+            started_unix: crate::report::unix_now(),
             mode,
             plan,
             http2_only: cli.http2,
@@ -888,6 +891,15 @@ enum Outcome {
     /// the server never saw it. Count it as a check failure, never as a
     /// transport failure.
     RequestError,
+    /// The response arrived, but a capture rule could not extract its value.
+    /// The exchange still counts as completed, with its own counter so it does
+    /// not inflate `checks_failed`.
+    CaptureFailed {
+        status: u16,
+        latency: Duration,
+        ttfb: Duration,
+        bytes: u64,
+    },
     Failure,
 }
 
@@ -985,7 +997,7 @@ async fn do_request(
                         }
                         Err(reason) => {
                             note_check_failure(step.map(|step| step.name.as_str()), &reason);
-                            return Outcome::CheckFailed {
+                            return Outcome::CaptureFailed {
                                 status: status.as_u16(),
                                 latency,
                                 ttfb,
@@ -1055,6 +1067,7 @@ fn record(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let failed_check = matches!(outcome, Outcome::CheckFailed { .. });
+    let failed_capture = matches!(outcome, Outcome::CaptureFailed { .. });
     match outcome {
         Outcome::Success {
             status,
@@ -1063,6 +1076,12 @@ fn record(
             bytes,
         }
         | Outcome::CheckFailed {
+            status,
+            latency,
+            ttfb,
+            bytes,
+        }
+        | Outcome::CaptureFailed {
             status,
             latency,
             ttfb,
@@ -1083,6 +1102,9 @@ fn record(
                     .stats
                     .record_success(status, latency, ttfb, bytes, corrected, queue_delay);
             }
+            if failed_capture {
+                state.stats.capture_errors = state.stats.capture_errors.saturating_add(1);
+            }
             state.window.record_success(latency, corrected, queue_delay);
             if let Some(index) = step {
                 let entry = state.steps.entry(index).or_default();
@@ -1097,6 +1119,9 @@ fn record(
                     );
                 } else {
                     entry.record_success(status, latency, ttfb, bytes, corrected, queue_delay);
+                    if failed_capture {
+                        entry.capture_errors = entry.capture_errors.saturating_add(1);
+                    }
                 }
             }
         }
@@ -1147,6 +1172,7 @@ fn step_summary(name: &str, stats: &WorkerStats, elapsed: Duration) -> StepSumma
         http_errors: stats.http_errors,
         ok: stats.ok,
         checks_failed: stats.checks_failed,
+        capture_errors: stats.capture_errors,
         bytes: stats.bytes,
         rps: stats.completed as f64 / seconds,
         latency_ms: Percentiles::from_hist_us(&stats.latency_us),

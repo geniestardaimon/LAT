@@ -123,11 +123,13 @@ pub fn value(check: &Check, meter: &Meter) -> Option<f64> {
     }
 }
 
-/// Additive increase, multiplicative decrease on the offered rate.
+/// Additive increase, multiplicative decrease on the offered rate, with a
+/// small deadband so p99 noise around the target does not make the rate hunt.
 pub fn adjust(slo: &Slo, current: f64, measured: f64) -> f64 {
+    const DEADBAND: f64 = 0.02;
     if measured > slo.check.limit {
         (current * 0.85).max(slo.min)
-    } else if measured <= target(slo) {
+    } else if measured <= target(slo) * (1.0 - DEADBAND) {
         (current * 1.10).min(slo.max)
     } else {
         current
@@ -148,6 +150,7 @@ pub async fn control(
     let mut last_dropped = dropped.load(Ordering::Relaxed);
     let mut ticker = tokio::time::interval(ADJUST_PERIOD);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut cooldown_until = Instant::now();
     loop {
         ticker.tick().await;
         let now = Instant::now();
@@ -157,6 +160,11 @@ pub async fn control(
         if now < measure_start {
             previous = Meter::from_workers(&workers);
             last_dropped = dropped.load(Ordering::Relaxed);
+            continue;
+        }
+        // Adjust at most every other tick: one window of observation after
+        // each change prevents the controller from chasing its own effect.
+        if now < cooldown_until {
             continue;
         }
         let cumulative = Meter::from_workers(&workers);
@@ -170,6 +178,7 @@ pub async fn control(
             // even when the measured metric looks healthy.
             current = (current * 0.85).max(slo.min);
             rate.store((current * 1000.0).round() as u64, Ordering::Relaxed);
+            cooldown_until = now + ADJUST_PERIOD;
             continue;
         }
         let Some(measured) = value(&slo.check, &window) else {
@@ -181,6 +190,7 @@ pub async fn control(
         }
         current = next;
         rate.store((current * 1000.0).round() as u64, Ordering::Relaxed);
+        cooldown_until = now + ADJUST_PERIOD;
     }
     eprintln!("lat: adaptive rate settled at {current:.0} req/s (peak {peak:.0})");
 }

@@ -129,6 +129,7 @@ fn config(addr: SocketAddr, mode: Mode) -> Config {
         body: Bytes::new(),
         timeout: Duration::from_secs(2),
         duration: Duration::from_millis(400),
+        started_unix: 0,
         mode,
         plan: None,
         http2_only: false,
