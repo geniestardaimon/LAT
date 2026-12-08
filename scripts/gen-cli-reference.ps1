@@ -31,6 +31,8 @@ foreach ($block in $blocks) {
     $title = $block[0]
     $argString = $block[1]
     $text = (& $candidate $argString.Split(" ") | Out-String).TrimEnd()
+    # Keep the reference identical across Windows and Unix checkouts.
+    $text = $text -replace 'lat\.exe', 'lat'
     $out.Add("## " + $title)
     $out.Add("")
     $out.Add('```text')

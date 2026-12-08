@@ -8,7 +8,7 @@ after changing a flag. The docs job in CI regenerates the file and fails when it
 ```text
 LAT - authorized load analysis. Measures, never crashes.
 
-Usage: lat.exe [OPTIONS] [TARGET] [COMMAND]
+Usage: lat [OPTIONS] [TARGET] [COMMAND]
 
 Commands:
   compare  Compare two JSON reports and flag regressions
@@ -197,7 +197,7 @@ Options:
 ```text
 Serve distributed jobs for a master running `lat --agents`
 
-Usage: lat.exe agent [OPTIONS]
+Usage: lat agent [OPTIONS]
 
 Options:
       --bind <BIND>    Address to bind the agent to [default: 127.0.0.1:7878]
@@ -211,7 +211,7 @@ Options:
 ```text
 Compare two JSON reports and flag regressions
 
-Usage: lat.exe compare [OPTIONS] <BASE> <CURRENT>
+Usage: lat compare [OPTIONS] <BASE> <CURRENT>
 
 Arguments:
   <BASE>     Baseline report (the older run)
@@ -227,7 +227,7 @@ Options:
 ```text
 Convert a recorded document into a LAT scenario
 
-Usage: lat.exe import <COMMAND>
+Usage: lat import <COMMAND>
 
 Commands:
   har      Import a HAR export
@@ -243,7 +243,7 @@ Options:
 ```text
 Import a HAR export
 
-Usage: lat.exe import har [OPTIONS] <FILE>
+Usage: lat import har [OPTIONS] <FILE>
 
 Arguments:
   <FILE>  HAR file to read
@@ -260,7 +260,7 @@ Options:
 ```text
 Import an OpenAPI 3 document
 
-Usage: lat.exe import openapi [OPTIONS] <FILE>
+Usage: lat import openapi [OPTIONS] <FILE>
 
 Arguments:
   <FILE>  OpenAPI file to read

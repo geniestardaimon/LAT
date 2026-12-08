@@ -1,18 +1,50 @@
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 fn repo(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
 }
 
+/// Regenerate the reference exactly the way scripts/gen-cli-reference.ps1 does
+/// and compare it with the committed file. Running the binary is the point:
+/// comparing the file with itself (the previous test) never noticed drift.
 #[test]
-fn cli_reference_covers_every_flag() {
-    let help = fs::read_to_string(repo("docs/cli-reference.md")).expect("cli reference missing");
-    let reference = include_str!("../docs/cli-reference.md");
-    assert_eq!(help, reference, "cli reference is not valid utf-8 text");
-    for flag in ["--transport", "--slo", "--agents", "--shards", "--junit"] {
-        assert!(reference.contains(flag), "cli reference is missing {flag}");
+fn cli_reference_matches_the_binary() {
+    let binary = env!("CARGO_BIN_EXE_lat");
+    let blocks: [(&str, &[&str]); 6] = [
+        ("lat --help", &["--help"]),
+        ("lat agent --help", &["agent", "--help"]),
+        ("lat compare --help", &["compare", "--help"]),
+        ("lat import --help", &["import", "--help"]),
+        ("lat import har --help", &["import", "har", "--help"]),
+        (
+            "lat import openapi --help",
+            &["import", "openapi", "--help"],
+        ),
+    ];
+
+    let mut expected = String::from(
+        "# CLI reference\n\nGenerated from the binary. Do not edit by hand: run `scripts/gen-cli-reference.ps1`\nafter changing a flag. The docs job in CI regenerates the file and fails when it drifts.\n\n",
+    );
+    for (title, args) in blocks {
+        let output = Command::new(binary)
+            .args(args)
+            .output()
+            .expect("cannot run the lat binary for the CLI reference");
+        assert!(output.status.success(), "{title} failed");
+        let text = String::from_utf8(output.stdout).expect("help output is not utf-8");
+        let text = text.trim_end().replace("lat.exe", "lat");
+        expected.push_str(&format!("## {title}\n\n```text\n{text}\n```\n\n"));
     }
+
+    let reference =
+        fs::read_to_string(repo("docs/cli-reference.md")).expect("cli reference missing");
+    assert_eq!(
+        reference.replace("lat.exe", "lat"),
+        expected,
+        "docs/cli-reference.md is stale: regenerate it with scripts/gen-cli-reference.ps1"
+    );
 }
 
 #[test]

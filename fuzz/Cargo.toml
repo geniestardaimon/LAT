@@ -23,4 +23,40 @@ path = "fuzz_targets/capture_spec.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "from_openapi"
+path = "fuzz_targets/from_openapi.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "expect_compile"
+path = "fuzz_targets/expect_compile.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "threshold_parse"
+path = "fuzz_targets/threshold_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "timefmt_parse"
+path = "fuzz_targets/timefmt_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "sse_events"
+path = "fuzz_targets/sse_events.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "shard_decode"
+path = "fuzz_targets/shard_decode.rs"
+test = false
+doc = false
+
 [workspace]

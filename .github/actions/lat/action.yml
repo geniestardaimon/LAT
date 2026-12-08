@@ -28,7 +28,7 @@ runs:
     - name: Toolchain
       uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
     - name: Cache
-      uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+      uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
     - name: Build
       shell: bash
       run: cargo build --release

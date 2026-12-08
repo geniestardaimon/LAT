@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-The latest 2.x release receives security fixes.
+The latest 3.x release receives security fixes.
 
 ## Reporting a vulnerability
 
