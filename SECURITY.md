@@ -24,7 +24,9 @@ the output of `lat --version`. Do not open a public issue for a vulnerability.
   containing token/secret/password or ending in `-key`) are stripped from profiles and run
   archives; the archived target URL also drops its query string, fragment and userinfo.
   `runs.log` never stores tokens, headers or bodies. HAR/OpenAPI imports strip those headers
-  and request bodies unless `--keep-headers`/`--keep-body` is passed.
+  and request bodies unless `--keep-headers`/`--keep-body` is passed. Imported URLs are kept as
+  written because the scenario needs them; redact query-string secrets before importing an
+  untrusted HAR or OpenAPI file.
 - `--prometheus` binds loopback addresses only. `--insecure` prints a warning.
 - Distributed runs (`lat agent`) are opt-in and single-operator: an agent always requires a
   non-empty token, compares SHA-256 digests in constant time, refuses any non-loopback target
