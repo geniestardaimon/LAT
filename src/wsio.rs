@@ -80,7 +80,7 @@ fn request_for(
 }
 
 /// Connect to the pinned address and run the WebSocket handshake over it.
-async fn connect(target: &Target) -> Result<Socket> {
+async fn connect(target: &Target, tls: Option<&tokio_rustls::TlsConnector>) -> Result<Socket> {
     let request = request_for(target)?;
     let config = Some(websocket_config());
     let tcp = TcpStream::connect(target.pin)
@@ -88,8 +88,7 @@ async fn connect(target: &Target) -> Result<Socket> {
         .with_context(|| format!("cannot connect to {}", target.pin))?;
     tcp.set_nodelay(true).ok();
     let stream: BoxedStream = if target.secure {
-        let client = Arc::new(crate::engine::tls_client_config(&target.tls)?);
-        let connector = tokio_rustls::TlsConnector::from(client);
+        let connector = tls.context("the TLS connector is not configured")?;
         let server = ServerName::try_from(target.host.clone())
             .context("the WebSocket host is not a valid TLS name")?;
         Box::new(
@@ -118,6 +117,20 @@ pub async fn worker(
 ) -> WorkerStats {
     let mut stats = WorkerStats::new();
     let mut socket: Option<Socket> = None;
+    // Build the TLS configuration once; reconnecting must not reload the
+    // native root certificates on every attempt.
+    let tls = if target.secure {
+        match crate::engine::tls_client_config(&target.tls) {
+            Ok(config) => Some(tokio_rustls::TlsConnector::from(Arc::new(config))),
+            Err(_) => {
+                stats.record_failure();
+                return stats;
+            }
+        }
+    } else {
+        None
+    };
+    let mut backoff = Duration::from_millis(100);
 
     while Instant::now() < end {
         if stop
@@ -131,15 +144,18 @@ pub async fn worker(
             if connect_budget.is_zero() {
                 break;
             }
-            match tokio::time::timeout(connect_budget, connect(&target)).await {
-                Ok(Ok(stream)) => socket = Some(stream),
+            match tokio::time::timeout(connect_budget, connect(&target, tls.as_ref())).await {
+                Ok(Ok(stream)) => {
+                    socket = Some(stream);
+                    backoff = Duration::from_millis(100);
+                }
                 _ => {
                     stats.record_failure();
-                    let pause = Duration::from_millis(20)
-                        .min(end.saturating_duration_since(Instant::now()));
+                    let pause = backoff.min(end.saturating_duration_since(Instant::now()));
                     if !pause.is_zero() {
                         tokio::time::sleep(pause).await;
                     }
+                    backoff = (backoff * 2).min(Duration::from_secs(5));
                     continue;
                 }
             }

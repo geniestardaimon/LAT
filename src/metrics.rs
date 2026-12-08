@@ -6,8 +6,13 @@ use serde::{Deserialize, Serialize};
 
 const SIGFIG: u8 = 3;
 
+/// Largest sample the histograms keep: 24 hours in microseconds. Creating the
+/// histograms with a fixed maximum keeps every worker at a few KiB instead of
+/// letting auto-resize grow them to hundreds of KiB for a long timeout.
+const MAX_SAMPLE_US: u64 = 86_400_000_000;
+
 pub(crate) fn new_hist() -> Histogram<u64> {
-    Histogram::new(SIGFIG).expect("valid histogram configuration")
+    Histogram::new_with_max(MAX_SAMPLE_US, SIGFIG).expect("valid histogram configuration")
 }
 
 #[derive(Clone)]
@@ -143,24 +148,26 @@ impl WorkerStats {
 
     /// Merges without copying the other side's histograms or status map.
     pub fn merge_ref(&mut self, other: &WorkerStats) {
-        self.attempted += other.attempted;
-        self.completed += other.completed;
-        self.transport_errors += other.transport_errors;
-        self.http_errors += other.http_errors;
-        self.server_errors += other.server_errors;
-        self.ok += other.ok;
-        self.checks_failed += other.checks_failed;
-        self.bytes += other.bytes;
+        self.attempted = self.attempted.saturating_add(other.attempted);
+        self.completed = self.completed.saturating_add(other.completed);
+        self.transport_errors = self.transport_errors.saturating_add(other.transport_errors);
+        self.http_errors = self.http_errors.saturating_add(other.http_errors);
+        self.server_errors = self.server_errors.saturating_add(other.server_errors);
+        self.ok = self.ok.saturating_add(other.ok);
+        self.checks_failed = self.checks_failed.saturating_add(other.checks_failed);
+        self.bytes = self.bytes.saturating_add(other.bytes);
         let _ = self.latency_us.add(&other.latency_us);
         let _ = self.ttfb_us.add(&other.ttfb_us);
         let _ = self.corrected_us.add(&other.corrected_us);
         let _ = self.queue_us.add(&other.queue_us);
         for (code, count) in &other.status {
-            *self.status.entry(*code).or_insert(0) += *count;
+            let slot = self.status.entry(*code).or_insert(0);
+            *slot = slot.saturating_add(*count);
         }
     }
 }
 
+#[derive(Clone)]
 pub struct WindowStats {
     pub started: Instant,
     pub completed: u64,
@@ -197,7 +204,7 @@ impl WindowStats {
     }
 
     pub fn merge(&mut self, other: &WindowStats) {
-        self.completed += other.completed;
+        self.completed = self.completed.saturating_add(other.completed);
         self.errors += other.errors;
         let _ = self.latency_us.add(&other.latency_us);
         let _ = self.corrected_us.add(&other.corrected_us);
@@ -213,7 +220,7 @@ impl WindowStats {
 }
 
 fn to_micros(duration: Duration) -> u64 {
-    duration.as_micros().min(u64::MAX as u128) as u64
+    (duration.as_micros().min(MAX_SAMPLE_US as u128)) as u64
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]

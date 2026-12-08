@@ -884,6 +884,10 @@ enum Outcome {
     /// The run window ended while the request was in flight. This is not a
     /// transport failure and must not count as one.
     OutOfTime,
+    /// The client could not build the request (a scenario or capture bug), so
+    /// the server never saw it. Count it as a check failure, never as a
+    /// transport failure.
+    RequestError,
     Failure,
 }
 
@@ -910,7 +914,7 @@ async fn do_request(
         .unwrap_or_else(|| started + crate::guard::MAX_TIMEOUT);
     let request = match make_request(cfg, step, row, vars) {
         Ok(request) => request,
-        Err(_) => return Outcome::Failure,
+        Err(_) => return Outcome::RequestError,
     };
     let request_uri = cfg
         .cookies
@@ -940,7 +944,7 @@ async fn do_request(
     }
     let expect = step.and_then(|step| step.expect.as_ref());
     let captures = step.map(|step| step.captures.as_slice()).unwrap_or(&[]);
-    let need_body = expect.is_some() || !captures.is_empty();
+    let need_body = expect.is_some_and(|expect| expect.needs_body()) || !captures.is_empty();
     let capture = need_body.then_some(crate::check::CHECK_BODY_LIMIT);
     let header_snapshot = if captures.is_empty() {
         None
@@ -950,8 +954,16 @@ async fn do_request(
     match tokio::time::timeout(remaining, drain_body(response.into_body(), capture)).await {
         Ok(Ok((bytes, captured))) => {
             let latency = started.elapsed();
+            let truncated = captured
+                .as_ref()
+                .is_some_and(|body| bytes > body.len() as u64);
             if let (Some(expect), Some(body)) = (expect, captured.as_deref()) {
                 if let Err(reason) = expect.check(status.as_u16(), body) {
+                    let reason = if truncated {
+                        reason.context("the response body was truncated at the 1 MiB check limit")
+                    } else {
+                        reason
+                    };
                     note_check_failure(step.map(|step| step.name.as_str()), &reason);
                     return Outcome::CheckFailed {
                         status: status.as_u16(),
@@ -1089,6 +1101,13 @@ fn record(
             }
         }
         Outcome::OutOfTime => {}
+        Outcome::RequestError => {
+            state.stats.checks_failed = state.stats.checks_failed.saturating_add(1);
+            if let Some(index) = step {
+                let entry = state.steps.entry(index).or_default();
+                entry.checks_failed = entry.checks_failed.saturating_add(1);
+            }
+        }
         Outcome::Failure => {
             state.stats.record_failure();
             state.window.record_failure();
@@ -1139,12 +1158,18 @@ fn collect(workers: &[SharedStats]) -> (WorkerStats, WindowStats) {
     let mut stats = WorkerStats::new();
     let mut window = WindowStats::new();
     for worker in workers {
-        let mut state = worker
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        stats.merge_ref(&state.stats);
-        window.merge(&state.window);
-        state.window.reset();
+        // Clone the cumulative stats under the lock, then merge outside it so
+        // the workers are not blocked while four histograms are added.
+        let (snapshot, window_snapshot) = {
+            let mut state = worker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let window_snapshot = state.window.clone();
+            state.window.reset();
+            (state.stats.clone(), window_snapshot)
+        };
+        stats.merge_ref(&snapshot);
+        window.merge(&window_snapshot);
     }
     (stats, window)
 }
@@ -1274,6 +1299,51 @@ pub async fn run(
     progress: Option<watch::Sender<Summary>>,
 ) -> Result<Summary> {
     Ok(run_data(cfg, deadline, progress, false).await?.summary)
+}
+
+fn process_nonce() -> u64 {
+    use std::sync::OnceLock;
+    static NONCE: OnceLock<u64> = OnceLock::new();
+    *NONCE.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0);
+        nanos ^ ((u64::from(std::process::id())) << 32)
+    })
+}
+
+/// Mixes the process nonce and a worker index into a seed, so shards and agent
+/// processes do not draw the same "random" arrivals.
+fn mixed_seed(base: u64, index: usize) -> u64 {
+    let mut x = base ^ process_nonce() ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// Sleeps until `target` with sub-millisecond precision: coarse sleep first,
+/// then a short spin. Windows timers round a 200 us sleep up to ~1 ms, which
+/// turns a 5,000 rps open-loop schedule into visible 5-request bursts.
+async fn sleep_until(target: Instant) {
+    loop {
+        let now = Instant::now();
+        if now >= target {
+            return;
+        }
+        let left = target - now;
+        if left > Duration::from_millis(1) {
+            tokio::time::sleep(left - Duration::from_millis(1)).await;
+            continue;
+        }
+        tokio::task::yield_now().await;
+        let spin_until = Instant::now() + Duration::from_micros(200);
+        while Instant::now() < target && Instant::now() < spin_until {
+            std::hint::spin_loop();
+        }
+    }
 }
 
 /// Aborts spawned tasks when the group is dropped, so a cancelled run cannot
@@ -1447,7 +1517,7 @@ pub async fn run_data(
                 _ => None,
             };
             let (tx, rx) = async_channel::bounded::<Instant>(20_000);
-            for stats in workers.iter() {
+            for (index, stats) in workers.iter().enumerate() {
                 workers_group.push(tokio::spawn(open_worker(
                     client.clone(),
                     cfg.clone(),
@@ -1455,6 +1525,7 @@ pub async fn run_data(
                     stats.clone(),
                     measure_start,
                     end,
+                    index,
                 )));
             }
             drop(rx);
@@ -1469,13 +1540,21 @@ pub async fn run_data(
             )
             .await;
             if let Some(task) = controller {
-                let _ = task.await;
+                // Keep the controller in the group so cancellation aborts it
+                // instead of detaching a task that keeps adjusting the rate.
+                workers_group.push(task);
             }
         }
     };
 
-    for handle in workers_group.take() {
-        handle.await.context("a worker task panicked")?;
+    let mut handles = workers_group.take();
+    while let Some(handle) = handles.pop() {
+        if let Err(error) = handle.await {
+            for rest in handles.drain(..) {
+                rest.abort();
+            }
+            return Err(error).context("a worker task panicked");
+        }
     }
     let _ = stop_tx.send(());
     let timeline = match sampler_group.take().into_iter().next() {
@@ -1724,6 +1803,7 @@ async fn sse_worker(
         let mut body = response.into_body();
         let mut events = crate::sse::Events::new();
         let mut last = Instant::now();
+        let mut healthy = false;
         loop {
             let now = Instant::now();
             if now >= end
@@ -1741,6 +1821,7 @@ async fn sse_worker(
                         Err(_) => Bytes::new(),
                     };
                     for bytes in events.push(&chunk) {
+                        healthy = true;
                         let at = Instant::now();
                         stats.record_raw_success(status, at.duration_since(last), bytes as u64);
                         last = at;
@@ -1748,6 +1829,11 @@ async fn sse_worker(
                 }
                 _ => break,
             }
+        }
+        // A stream that delivered at least one event proves the endpoint is
+        // healthy, so the next reconnect starts from the small delay again.
+        if healthy {
+            backoff = Duration::from_millis(100);
         }
         // Reconnect with exponential backoff so a refusing or flapping
         // endpoint cannot spin the CPU.
@@ -1769,8 +1855,10 @@ async fn closed_worker(
     stats: SharedStats,
 ) {
     let plan = cfg.plan.clone();
-    let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ (index as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03);
-    let mut data_index = 0usize;
+    let mut rng = mixed_seed(0x9E37_79B9_7F4A_7C15, index);
+    // Starting every worker at row 0 made all workers replay the same CSV row
+    // in lockstep; stagger the starting row by worker index.
+    let mut data_index = index;
     let mut vars = crate::capture::Vars::new();
     let mut ready_at = Instant::now();
     while Instant::now() < end {
@@ -1806,6 +1894,10 @@ async fn closed_worker(
         );
         data_index += 1;
         let think = plan.as_ref().map(|plan| plan.think).unwrap_or_default();
+        let pause = think.min(end.saturating_duration_since(Instant::now()));
+        if !pause.is_zero() {
+            tokio::time::sleep(pause).await;
+        }
         ready_at = Instant::now() + think;
     }
 }
@@ -1817,10 +1909,11 @@ async fn open_worker(
     stats: SharedStats,
     measure_start: Instant,
     end: Instant,
+    index: usize,
 ) {
     let plan = cfg.plan.clone();
-    let mut rng = 0x2545_F491_4F6C_DD1Du64;
-    let mut data_index = 0usize;
+    let mut rng = mixed_seed(0x2545_F491_4F6C_DD1D, index);
+    let mut data_index = index;
     let mut vars = crate::capture::Vars::new();
     while let Ok(scheduled) = rx.recv().await {
         let queue_delay = Instant::now().saturating_duration_since(scheduled);
@@ -1870,7 +1963,7 @@ async fn feed_open_loop(
         Mode::Closed { .. } => return,
     };
     if let Some(rate) = adaptive {
-        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut state = mixed_seed(0x9E37_79B9_7F4A_7C15, 0x5EED);
         let mut at = started;
         loop {
             if at >= end {
@@ -1889,7 +1982,7 @@ async fn feed_open_loop(
             }
             let now = Instant::now();
             if now < at {
-                tokio::time::sleep(at - now).await;
+                sleep_until(at).await;
             }
             if tx.try_send(at).is_err() {
                 dropped.fetch_add(1, Ordering::Relaxed);
@@ -1926,7 +2019,7 @@ async fn feed_open_loop(
         }
         if cfg.poisson {
             let mean = 1.0 / rate as f64;
-            let mut state = 0x9E37_79B9_7F4A_7C15u64;
+            let mut state = mixed_seed(0x9E37_79B9_7F4A_7C15, 0x5EED);
             let mut at = segment_start;
             loop {
                 at += poisson_gap(mean, &mut state);
@@ -1953,9 +2046,9 @@ async fn feed_open_loop(
                 segment_start + Duration::from_secs_f64((issued + 1) as f64 / rate as f64);
             let now = Instant::now();
             if now < next_slot {
-                // Sleep until the next scheduled slot instead of polling every
-                // millisecond; that keeps the emission instant precise.
-                tokio::time::sleep(next_slot - now).await;
+                // Sleep until the next scheduled slot; the hybrid sleep/spin
+                // keeps sub-millisecond spacing on coarse timers.
+                sleep_until(next_slot).await;
             }
             let now = Instant::now();
             if now >= segment_end {

@@ -281,15 +281,17 @@ async fn roundtrip(
         .context("could not send the request")?;
     buffer.clear();
     let mut parsed: Option<Head> = None;
+    let mut head_scanned = 0usize;
     loop {
         if parsed.is_none() {
-            parsed = parse_head(buffer)?;
+            parsed = parse_head(buffer, &mut head_scanned)?;
             if let Some(head) = &parsed {
                 if is_interim(head) {
                     // 100 Continue / 103 Early Hints: consume the interim head
                     // and keep parsing the real response in this roundtrip.
                     buffer.advance(head.end);
                     parsed = None;
+                    head_scanned = 0;
                     continue;
                 }
                 if head_only {
@@ -357,55 +359,100 @@ struct Head {
     chunk_trailers: bool,
 }
 
-fn parse_head(buffer: &[u8]) -> Result<Option<Head>> {
-    let head_end = match find(buffer, b"\r\n\r\n") {
-        Some(index) => index,
+fn parse_head(buffer: &[u8], scanned: &mut usize) -> Result<Option<Head>> {
+    let start = scanned.saturating_sub(3).min(buffer.len());
+    let head_end = match find(&buffer[start..], b"\r\n\r\n") {
+        Some(index) => start + index,
         None => {
+            *scanned = buffer.len();
             if buffer.len() > MAX_HEAD_BYTES {
                 bail!("the response headers exceed 64 KiB");
             }
             return Ok(None);
         }
     };
-    let text =
-        std::str::from_utf8(&buffer[..head_end]).context("the response head is not UTF-8")?;
-    let mut lines = text.split("\r\n");
+    *scanned = 0;
+    let head = &buffer[..head_end];
+    let mut lines = head
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line));
     let status_line = lines.next().unwrap_or_default();
-    let mut parts = status_line.splitn(3, ' ');
+    let status_text = String::from_utf8_lossy(status_line);
+    let mut parts = status_text.splitn(3, ' ');
     let version = parts.next().unwrap_or_default();
     if !version.starts_with("HTTP/1.") {
-        bail!("unexpected response line '{status_line}'");
+        bail!("unexpected response line '{}'", status_text);
     }
     let status: u16 = parts
         .next()
         .and_then(|code| code.parse().ok())
-        .with_context(|| format!("the response line '{status_line}' carries no status code"))?;
+        .with_context(|| format!("the response line '{}' carries no status code", status_text))?;
+    let http_10 = version == "HTTP/1.0";
 
-    let mut mode = BodyMode::UntilClose;
+    let mut content_length: Option<u64> = None;
+    let mut transfer_encoding = false;
     let mut close = false;
+    let mut keep_alive = false;
     for line in lines {
-        let (name, value) = match line.split_once(':') {
-            Some(pair) => pair,
-            None => continue,
+        let Some(colon) = line.iter().position(|byte| *byte == b':') else {
+            continue;
         };
-        let value = value.trim();
-        if name.eq_ignore_ascii_case("content-length") {
-            mode = BodyMode::Length(
+        let name = trim_ascii(&line[..colon]);
+        // Field values may contain obs-text (0x80..=0xFF), which is legal in
+        // HTTP/1.1 but not valid UTF-8; keep a lossy rendering instead of
+        // rejecting the whole response.
+        let value = String::from_utf8_lossy(trim_ascii(&line[colon + 1..]))
+            .trim()
+            .to_owned();
+        if name.eq_ignore_ascii_case(b"content-length") {
+            if content_length.is_some() {
+                bail!("the response carries duplicate Content-Length headers");
+            }
+            content_length = Some(
                 value
                     .parse()
                     .context("the response carries an invalid Content-Length")?,
             );
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if value.eq_ignore_ascii_case("chunked") {
-                mode = BodyMode::Chunked;
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            if transfer_encoding {
+                bail!("the response carries duplicate Transfer-Encoding headers");
             }
-        } else if name.eq_ignore_ascii_case("connection") && value.eq_ignore_ascii_case("close") {
-            close = true;
+            // RFC 9112: if Transfer-Encoding is present it wins over
+            // Content-Length, and the final coding must be chunked.
+            let last = value.rsplit(',').next().unwrap_or_default().trim();
+            if !last.eq_ignore_ascii_case("chunked") {
+                bail!("the response uses an unsupported Transfer-Encoding '{value}'");
+            }
+            transfer_encoding = true;
+        } else if name.eq_ignore_ascii_case(b"connection") {
+            for token in value.split(',') {
+                let token = token.trim();
+                if token.eq_ignore_ascii_case("close") {
+                    close = true;
+                } else if token.eq_ignore_ascii_case("keep-alive") {
+                    keep_alive = true;
+                }
+            }
         }
     }
-    if status == 204 || status == 304 || status == 101 {
-        mode = BodyMode::Length(0);
+    let mode = if transfer_encoding {
+        BodyMode::Chunked
+    } else if let Some(length) = content_length {
+        BodyMode::Length(length)
+    } else {
+        // No framing header means the body runs until the peer closes. Such a
+        // connection can never be reused, whatever Connection claims.
+        close = true;
+        BodyMode::UntilClose
+    };
+    if http_10 && !keep_alive {
+        close = true;
     }
+    let mode = if status == 204 || status == 304 || status == 101 {
+        BodyMode::Length(0)
+    } else {
+        mode
+    };
 
     Ok(Some(Head {
         status,
@@ -416,6 +463,16 @@ fn parse_head(buffer: &[u8]) -> Result<Option<Head>> {
         chunk_total: 0,
         chunk_trailers: false,
     }))
+}
+
+fn trim_ascii(mut bytes: &[u8]) -> &[u8] {
+    while bytes.first().is_some_and(u8::is_ascii_whitespace) {
+        bytes = &bytes[1..];
+    }
+    while bytes.last().is_some_and(u8::is_ascii_whitespace) {
+        bytes = &bytes[..bytes.len() - 1];
+    }
+    bytes
 }
 
 fn body_complete(buffer: &[u8], head: &mut Head) -> Result<Option<(u64, bool)>> {
@@ -620,7 +677,7 @@ mod tests {
     #[test]
     fn parses_a_content_length_response() {
         let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
-        let mut head = parse_head(raw).unwrap().unwrap();
+        let mut head = parse_head(raw, &mut 0).unwrap().unwrap();
         assert_eq!(head.status, 200);
         let (bytes, close) = body_complete(raw, &mut head).unwrap().unwrap();
         assert_eq!(bytes, 5);
@@ -630,14 +687,14 @@ mod tests {
     #[test]
     fn waits_for_a_partial_body() {
         let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhello";
-        let mut head = parse_head(raw).unwrap().unwrap();
+        let mut head = parse_head(raw, &mut 0).unwrap().unwrap();
         assert!(body_complete(raw, &mut head).unwrap().is_none());
     }
 
     #[test]
     fn parses_a_chunked_response() {
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
-        let mut head = parse_head(raw).unwrap().unwrap();
+        let mut head = parse_head(raw, &mut 0).unwrap().unwrap();
         let (bytes, close) = body_complete(raw, &mut head).unwrap().unwrap();
         assert_eq!(bytes, 5);
         assert!(!close);
@@ -646,7 +703,7 @@ mod tests {
     #[test]
     fn chunked_parsing_resumes_from_the_cursor() {
         let body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n4\r\nefgh\r\n0\r\n\r\n";
-        let mut head = parse_head(body).unwrap().unwrap();
+        let mut head = parse_head(body, &mut 0).unwrap().unwrap();
         let first = head.end + 9;
         assert!(body_complete(&body[..first], &mut head).unwrap().is_none());
         // Two bytes were counted for the first finished chunk and the cursor
@@ -663,7 +720,7 @@ mod tests {
             &b"HTTP/1.1 103 Early Hints\r\nLink: </x>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"[..],
         );
         let head = loop {
-            let head = parse_head(&buffer).unwrap().unwrap();
+            let head = parse_head(&buffer, &mut 0).unwrap().unwrap();
             if is_interim(&head) {
                 buffer.advance(head.end);
                 continue;
@@ -677,13 +734,13 @@ mod tests {
     #[test]
     fn only_204_304_and_101_are_bodyless() {
         assert!(is_interim(
-            &parse_head(b"HTTP/1.1 100 Continue\r\n\r\n")
+            &parse_head(b"HTTP/1.1 100 Continue\r\n\r\n", &mut 0)
                 .unwrap()
                 .unwrap()
         ));
         let mode = |status: &str| {
             let raw = format!("HTTP/1.1 {status}\r\n\r\n");
-            parse_head(raw.as_bytes()).unwrap().unwrap().mode
+            parse_head(raw.as_bytes(), &mut 0).unwrap().unwrap().mode
         };
         assert!(matches!(mode("204 No Content"), BodyMode::Length(0)));
         assert!(matches!(mode("304 Not Modified"), BodyMode::Length(0)));
@@ -692,8 +749,38 @@ mod tests {
     #[test]
     fn detects_a_closed_connection() {
         let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let mut head = parse_head(raw).unwrap().unwrap();
+        let mut head = parse_head(raw, &mut 0).unwrap().unwrap();
         let (_, close) = body_complete(raw, &mut head).unwrap().unwrap();
         assert!(close);
+    }
+
+    #[test]
+    fn duplicate_content_length_is_rejected() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nx";
+        assert!(parse_head(raw, &mut 0).is_err());
+    }
+
+    #[test]
+    fn transfer_encoding_wins_over_content_length() {
+        let raw =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        let mut head = parse_head(raw, &mut 0).unwrap().unwrap();
+        assert!(matches!(head.mode, BodyMode::Chunked));
+        assert!(body_complete(raw, &mut head).unwrap().is_some());
+    }
+
+    #[test]
+    fn obs_text_header_values_are_accepted() {
+        let raw = b"HTTP/1.1 200 OK\r\nX-Note: caf\xe9\r\nContent-Length: 0\r\n\r\n";
+        let mut head = parse_head(raw, &mut 0).unwrap().unwrap();
+        assert!(body_complete(raw, &mut head).unwrap().is_some());
+    }
+
+    #[test]
+    fn unframed_responses_are_close_delimited() {
+        let raw = b"HTTP/1.1 200 OK\r\nConnection: keep-alive\r\n\r\nbody";
+        let head = parse_head(raw, &mut 0).unwrap().unwrap();
+        assert!(head.close);
+        assert!(matches!(head.mode, BodyMode::UntilClose));
     }
 }

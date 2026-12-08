@@ -18,5 +18,13 @@ fn main() {
         .unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=LAT_COMMIT={commit}");
     println!("cargo:rerun-if-changed=.git/HEAD");
+    // On a branch .git/HEAD only contains "ref: refs/heads/..."; watch the
+    // referenced file as well, otherwise LAT_COMMIT goes stale across commits.
+    if let Ok(head) = std::fs::read_to_string(".git/HEAD") {
+        if let Some(reference) = head.trim().strip_prefix("ref: ") {
+            println!("cargo:rerun-if-changed=.git/{reference}");
+        }
+    }
+    println!("cargo:rerun-if-changed=.git/packed-refs");
     println!("cargo:rerun-if-env-changed=LAT_BUILD_COMMIT");
 }

@@ -63,6 +63,11 @@ pub struct Compiler {
 }
 
 impl Compiler {
+    /// True when evaluating this expectation needs the response body.
+    pub fn needs_body(&self) -> bool {
+        self.contains.is_some() || self.regex.is_some() || !self.json.is_empty()
+    }
+
     pub fn check(&self, status: u16, body: &[u8]) -> Result<()> {
         if !self.status.is_empty() && !self.status.contains(&status) {
             bail!("status {status} not in {:?}", self.status);
@@ -92,7 +97,7 @@ impl Compiler {
                     other => other.to_string(),
                 };
                 if rendered != *expected {
-                    bail!("JSON path {path} is {rendered:?}, expected {expected:?}");
+                    bail!("JSON path {path} does not match the expected value");
                 }
             }
         }
