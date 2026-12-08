@@ -108,28 +108,35 @@ impl Check {
     }
 
     pub fn breached(&self, summary: &Summary) -> bool {
-        self.breached_meters(&Meters::from_summary(summary), summary.completed)
+        self.breached_meters(
+            &Meters::from_summary(summary),
+            summary.attempted,
+            summary.completed,
+        )
     }
 
-    pub fn breached_meters(&self, meters: &Meters, completed: u64) -> bool {
-        let rate_metric = matches!(
-            self.metric,
-            Metric::ErrorRate
-                | Metric::TransportErrorRate
-                | Metric::HttpErrorRate
-                | Metric::CheckFailureRate
-        );
-        if !rate_metric && completed == 0 {
+    pub fn breached_meters(&self, meters: &Meters, attempted: u64, completed: u64) -> bool {
+        // A run that never sent a request cannot prove any gate; report it as
+        // a breach instead of letting zero traffic satisfy a rate threshold.
+        if attempted == 0 || completed == 0 {
             return true;
         }
         self.actual_meters(meters) > self.limit
     }
 
     pub fn describe(&self, summary: &Summary) -> String {
-        self.describe_meters(&Meters::from_summary(summary))
+        self.describe_meters(&Meters::from_summary(summary), summary.attempted)
     }
 
-    pub fn describe_meters(&self, meters: &Meters) -> String {
+    pub fn describe_meters(&self, meters: &Meters, attempted: u64) -> String {
+        if attempted == 0 {
+            return format!(
+                "{} has no requests to evaluate against the {:.2} {} limit",
+                self.label(),
+                self.limit,
+                self.unit()
+            );
+        }
         format!(
             "{} {:.2} {} exceeds the {:.2} {} limit",
             self.label(),
@@ -189,6 +196,9 @@ pub fn parse(raw: &str) -> Result<Check> {
     if !(limit.is_finite() && limit >= 0.0) {
         bail!("--fail-on limit must be a positive number, got '{value}'");
     }
+    if rate_metric && limit > 100.0 {
+        bail!("--fail-on percentage limits cannot exceed 100%, got '{value}'");
+    }
 
     Ok(Check {
         metric,
@@ -210,12 +220,17 @@ pub fn evaluate(checks: &[Check], summary: &Summary) -> Vec<String> {
 }
 
 /// Evaluate threshold expressions against a single scenario step.
-pub fn evaluate_rules(rules: &[String], meters: &Meters, completed: u64) -> Result<Vec<String>> {
+pub fn evaluate_rules(
+    rules: &[String],
+    meters: &Meters,
+    attempted: u64,
+    completed: u64,
+) -> Result<Vec<String>> {
     let mut breaches = Vec::new();
     for rule in rules {
         let check = parse(rule)?;
-        if check.breached_meters(meters, completed) {
-            breaches.push(check.describe_meters(meters));
+        if check.breached_meters(meters, attempted, completed) {
+            breaches.push(check.describe_meters(meters, attempted));
         }
     }
     Ok(breaches)
@@ -293,6 +308,19 @@ mod tests {
     }
 
     #[test]
+    fn zero_traffic_cannot_satisfy_a_rate_gate() {
+        let empty = Summary::empty();
+        assert!(parse("error-rate=1%").unwrap().breached(&empty));
+        assert!(parse("p99=1ms").unwrap().breached(&empty));
+    }
+
+    #[test]
+    fn rejects_percentage_limits_above_100() {
+        assert!(parse("error-rate=101%").is_err());
+        assert!(parse("p99=101%").is_err());
+    }
+
+    #[test]
     fn evaluates_rules_against_a_step() {
         let step = crate::metrics::StepSummary {
             name: "home".to_owned(),
@@ -321,7 +349,8 @@ mod tests {
                 "transport-error-rate=15%".to_owned(),
             ],
             &meters,
-            10,
+            step.attempted,
+            step.completed,
         )
         .unwrap();
         assert_eq!(breaches.len(), 4);

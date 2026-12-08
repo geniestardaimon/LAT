@@ -380,8 +380,6 @@ pub fn write_junit(
     let threshold_failed = !global.is_empty();
     if threshold_failed {
         failures += 1;
-    }
-    if threshold_failed {
         let message = esc(&global.join("; "));
         cases.push_str(&format!(
             "    <testcase classname=\"thresholds\" name=\"thresholds\" time=\"{:.3}\">\n      <failure message=\"{message}\">{}</failure>\n    </testcase>\n",
@@ -395,7 +393,22 @@ pub fn write_junit(
         ));
     }
 
-    let tests = summary.steps.len() + 1;
+    // A CI job must not be green when every request failed at the transport
+    // level but no --fail-on gate was supplied.
+    if summary.transport_errors > 0 {
+        failures += 1;
+        cases.push_str(&format!(
+            "    <testcase classname=\"transport\" name=\"transport\" time=\"{:.3}\">\n      <failure message=\"{} transport/timeout errors\">pure transport failures are never a passing result</failure>\n    </testcase>\n",
+            summary.elapsed_s, summary.transport_errors
+        ));
+    } else {
+        cases.push_str(&format!(
+            "    <testcase classname=\"transport\" name=\"transport\" time=\"{:.3}\"/>\n",
+            summary.elapsed_s
+        ));
+    }
+
+    let tests = summary.steps.len() + 2;
     let xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"lat\" tests=\"{tests}\" failures=\"{failures}\" time=\"{:.3}\">\n  <testsuite name=\"lat\" tests=\"{tests}\" failures=\"{failures}\" errors=\"0\" time=\"{:.3}\">\n{cases}  </testsuite>\n</testsuites>\n",
         summary.elapsed_s, summary.elapsed_s

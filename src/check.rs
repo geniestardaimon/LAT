@@ -12,6 +12,7 @@ use serde::Deserialize;
 pub use crate::limits::CHECK_BODY_LIMIT;
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Expect {
     /// Accepted status codes; empty means any.
     #[serde(default)]

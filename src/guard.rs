@@ -79,52 +79,76 @@ fn validate_with(raw: &str, pinned: Option<Vec<SocketAddr>>) -> Result<Target> {
 ///
 /// The third element is the guidance shown to the user.
 const EXCLUSIVE: &[(&str, &str, &str)] = &[
-    ("--fast", "--raw", "--fast and --raw are mutually exclusive"),
     (
-        "--fast",
+        "--transport fast",
+        "--transport raw",
+        "--fast and --raw are mutually exclusive",
+    ),
+    (
+        "--transport fast",
         "--rate",
         "--fast runs in closed-loop mode only; drop --rate",
     ),
     (
-        "--fast",
+        "--transport fast",
         "--scenario",
         "--fast does not support --scenario yet",
     ),
-    ("--fast", "--proxy", "--fast does not support --proxy"),
     (
-        "--fast",
+        "--transport fast",
+        "--proxy",
+        "--fast does not support --proxy",
+    ),
+    (
+        "--transport fast",
         "--http2",
         "--fast speaks HTTP/1.1 only; drop --http2/--no-http2",
     ),
-    ("--fast", "--tls", "--fast is limited to plain http targets"),
     (
-        "--raw",
+        "--transport fast",
+        "--tls",
+        "--fast is limited to plain http targets",
+    ),
+    (
+        "--transport raw",
         "--ws",
         "--raw cannot be combined with --ws or --sse",
     ),
     (
-        "--raw",
+        "--transport raw",
         "--sse",
         "--raw cannot be combined with --ws or --sse",
     ),
     (
-        "--raw",
+        "--transport raw",
         "--rate",
         "--raw runs in closed-loop mode only; drop --rate",
     ),
-    ("--raw", "--scenario", "--raw does not support --scenario"),
-    ("--raw", "--proxy", "--raw does not support --proxy"),
     (
-        "--raw",
+        "--transport raw",
+        "--scenario",
+        "--raw does not support --scenario",
+    ),
+    (
+        "--transport raw",
+        "--proxy",
+        "--raw does not support --proxy",
+    ),
+    (
+        "--transport raw",
         "--cookie-jar",
         "--raw cannot maintain a cookie jar",
     ),
     (
-        "--raw",
+        "--transport raw",
         "--http2",
         "--raw speaks HTTP/1.1 only; drop --http2/--no-http2",
     ),
-    ("--raw", "--tls", "--raw is limited to plain http targets"),
+    (
+        "--transport raw",
+        "--tls",
+        "--raw is limited to plain http targets",
+    ),
     (
         "--ws",
         "--sse",
@@ -142,7 +166,11 @@ const EXCLUSIVE: &[(&str, &str, &str)] = &[
         "--sse runs in closed-loop mode only; drop --rate",
     ),
     ("--sse", "--scenario", "--sse does not take scenario steps"),
-    ("--slo", "--raw", "--slo cannot be combined with --raw"),
+    (
+        "--slo",
+        "--transport raw",
+        "--slo cannot be combined with --raw",
+    ),
     (
         "--agents",
         "--rate",
@@ -155,7 +183,7 @@ const EXCLUSIVE: &[(&str, &str, &str)] = &[
     ),
     (
         "--agents",
-        "--raw",
+        "--transport raw",
         "--agents cannot be combined with --raw, --ws or --sse",
     ),
     (
@@ -198,8 +226,14 @@ pub fn active_flags(cli: &Cli) -> Vec<&'static str> {
             active.push(name);
         }
     };
-    push("--fast", cli.transport == crate::cli::Transport::Fast);
-    push("--raw", cli.transport == crate::cli::Transport::Raw);
+    push(
+        "--transport fast",
+        cli.transport == crate::cli::Transport::Fast,
+    );
+    push(
+        "--transport raw",
+        cli.transport == crate::cli::Transport::Raw,
+    );
     push("--ws", cli.ws);
     push("--sse", cli.sse);
     push("--rate", cli.rate.is_some());
@@ -232,6 +266,32 @@ fn check_exclusive(cli: &Cli) -> Result<()> {
 }
 
 pub fn enforce_caps(cli: &Cli) -> Result<()> {
+    if cli.concurrency == 0 {
+        bail!("-c/--concurrency must be at least 1");
+    }
+    if cli.workers == 0 {
+        bail!("--workers must be at least 1");
+    }
+    if cli.rate.is_none() && cli.workers != 64 {
+        bail!("--workers only applies to open-loop runs; add -r/--rate or drop --workers");
+    }
+    if !cli.ws && cli.ws_message != "ping" {
+        bail!("--ws-message requires --ws");
+    }
+    if cli.junit.as_deref() == Some("-") {
+        bail!("--junit needs a file path; '-' is not supported (only --json streams to stdout)");
+    }
+    if cli.html.as_deref() == Some("-") {
+        bail!("--html needs a file path; '-' is not supported (only --json streams to stdout)");
+    }
+    if cli.slo.is_none() {
+        if cli.rate_min.is_some() {
+            bail!("--rate-min requires --slo");
+        }
+        if cli.rate_max.is_some() {
+            bail!("--rate-max requires --slo");
+        }
+    }
     if cli.duration.is_zero() {
         bail!("duration must be greater than zero");
     }
@@ -595,6 +655,25 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    fn caps(args: &[&str]) -> Result<()> {
+        let mut full = vec!["lat", "http://127.0.0.1/"];
+        full.extend_from_slice(args);
+        let cli = Cli::try_parse_from(full)?;
+        enforce_caps(&cli)
+    }
+
+    #[test]
+    fn rejects_zero_and_misplaced_limits() {
+        assert!(caps(&["-c", "0"]).is_err());
+        assert!(caps(&["--workers", "0", "-r", "10"]).is_err());
+        assert!(caps(&["--workers", "8"]).is_err());
+        assert!(caps(&["--ws-message", "hi"]).is_err());
+        assert!(caps(&["--rate-min", "10"]).is_err());
+        assert!(caps(&["--rate-max", "10"]).is_err());
+        assert!(caps(&["--junit", "-"]).is_err());
+        assert!(caps(&["--html", "-"]).is_err());
+    }
+
     #[test]
     fn rejects_empty_tokens() {
         let agents = Cli::try_parse_from([
@@ -633,8 +712,8 @@ mod tests {
             assert!(
                 matches!(
                     *name,
-                    "--fast"
-                        | "--raw"
+                    "--transport fast"
+                        | "--transport raw"
                         | "--ws"
                         | "--sse"
                         | "--rate"

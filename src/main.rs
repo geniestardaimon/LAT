@@ -26,17 +26,6 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<ExitCode> {
-    let arguments: Vec<String> = std::env::args().collect();
-    if arguments.get(1).map(String::as_str) == Some("init") {
-        let path = arguments
-            .get(2)
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from("lat.json"));
-        form::write_default_config(&path)?;
-        println!("wrote {}", path.display());
-        return Ok(ExitCode::SUCCESS);
-    }
-
     let matches = match <Cli as clap::CommandFactory>::command().try_get_matches() {
         Ok(matches) => matches,
         Err(err) => {
@@ -48,6 +37,19 @@ async fn run() -> Result<ExitCode> {
         }
     };
     let mut cli = Cli::from_arg_matches(&matches)?;
+    if let Some(shell) = cli.completions {
+        use clap::CommandFactory;
+        let mut command = Cli::command();
+        clap_complete::generate(shell, &mut command, "lat", &mut std::io::stdout());
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.man {
+        use clap::CommandFactory;
+        clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // Help-like outputs never depend on a config file being readable.
     if let Some(path) = cli.config.clone() {
         let config = form::load_config(&path)?;
         config.apply_with(&mut cli, |id| {
@@ -61,20 +63,13 @@ async fn run() -> Result<ExitCode> {
         cli.cookie_jar = false;
     }
 
-    if let Some(shell) = cli.completions {
-        use clap::CommandFactory;
-        let mut command = Cli::command();
-        clap_complete::generate(shell, &mut command, "lat", &mut std::io::stdout());
-        return Ok(ExitCode::SUCCESS);
-    }
-    if cli.man {
-        use clap::CommandFactory;
-        clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout())?;
-        return Ok(ExitCode::SUCCESS);
-    }
-
     if let Some(command) = cli.command.take() {
         match command {
+            lat::cli::Command::Init { path } => {
+                form::write_default_config(&path)?;
+                println!("wrote {}", path.display());
+                return Ok(ExitCode::SUCCESS);
+            }
             lat::cli::Command::Compare {
                 base,
                 current,
@@ -174,6 +169,28 @@ async fn run() -> Result<ExitCode> {
     let wants_setup = cli.target.as_deref().map_or(true, |target| target == "tui");
 
     if wants_setup {
+        let dropped: Vec<&str> = [
+            ("--junit", cli.junit.is_some()),
+            ("--ndjson", cli.ndjson.is_some()),
+            ("--prometheus", cli.prometheus.is_some()),
+            ("--slo", cli.slo.is_some()),
+            ("--agents", cli.agents.is_some()),
+            ("--shards", cli.shards > 1),
+            ("--rate-min", cli.rate_min.is_some()),
+            ("--rate-max", cli.rate_max.is_some()),
+            ("--ws", cli.ws),
+            ("--sse", cli.sse),
+        ]
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(flag, _)| *flag)
+        .collect();
+        if !dropped.is_empty() {
+            bail!(
+                "{} cannot be set in the interactive setup; pass a target URL and the flag on the command line",
+                dropped.join(", ")
+            );
+        }
         if !std::io::stdout().is_terminal() {
             bail!("the interactive setup needs a terminal; pass a target URL for plain mode");
         }
@@ -182,7 +199,17 @@ async fn run() -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         };
         report::print_text(&outcome.target, &outcome.cfg, &outcome.summary);
-        return Ok(report_breaches(&checks, &outcome.summary));
+        let step_breaches = evaluate_step_thresholds(&outcome.cfg, &outcome.summary)?;
+        for (step, rules) in &step_breaches {
+            for rule in rules {
+                eprintln!("lat: step {step} threshold breach: {rule}");
+            }
+        }
+        let mut code = report_breaches(&outcome.checks, &outcome.summary);
+        if !step_breaches.is_empty() {
+            code = ExitCode::from(2);
+        }
+        return Ok(code);
     }
 
     let raw = cli.target.clone().expect("target checked above");
@@ -211,8 +238,9 @@ async fn run() -> Result<ExitCode> {
         .map(|plan| plan.warmup)
         .unwrap_or_default();
     let deadline = checked_deadline(cfg.duration, warmup)?;
-    let interactive =
-        !cli.no_tui && cli.transport != lat::cli::Transport::Raw && std::io::stdout().is_terminal();
+    let interactive = !cli.no_tui
+        && cli.transport == lat::cli::Transport::Hyper
+        && std::io::stdout().is_terminal();
     let mut interrupted = false;
 
     let summary = if interactive {
@@ -268,14 +296,9 @@ async fn run() -> Result<ExitCode> {
     };
 
     record_run(&cli, &target, &cfg, &summary);
-    report::print_text(&target, &cfg, &summary);
     let breaches = threshold::evaluate(&checks, &summary);
     let step_breaches = evaluate_step_thresholds(&cfg, &summary)?;
-    if let Some(path) = cli.baseline.as_deref() {
-        for line in report::compare_baseline(path, &summary)? {
-            println!("{line}");
-        }
-    }
+    let stdout_json = cli.json.as_deref() == Some("-");
     if let Some(path) = cli.json.as_deref() {
         report::write_json(path, &target, &cfg, &summary)?;
     }
@@ -287,6 +310,18 @@ async fn run() -> Result<ExitCode> {
     }
     if let Some(path) = cli.html.as_deref() {
         report::write_html(path, &target, &cfg, &summary)?;
+    }
+    if let Some(path) = cli.baseline.as_deref() {
+        for line in report::compare_baseline(path, &summary)? {
+            if stdout_json {
+                eprintln!("{line}");
+            } else {
+                println!("{line}");
+            }
+        }
+    }
+    if !stdout_json {
+        report::print_text(&target, &cfg, &summary);
     }
     let _ = report::log_run_end(&target, &summary);
     for breach in &breaches {
@@ -322,7 +357,12 @@ fn evaluate_step_thresholds(
             continue;
         };
         let meters = threshold::Meters::from_step(step_summary);
-        let rules = threshold::evaluate_rules(&step.thresholds, &meters, step_summary.completed)?;
+        let rules = threshold::evaluate_rules(
+            &step.thresholds,
+            &meters,
+            step_summary.attempted,
+            step_summary.completed,
+        )?;
         if !rules.is_empty() {
             breaches.push((step.name.clone(), rules));
         }

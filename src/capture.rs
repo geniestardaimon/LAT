@@ -107,6 +107,54 @@ fn valid_name(name: &str) -> bool {
 }
 
 /// Replace `${name}` placeholders with captured values, leaving unknown ones untouched.
+/// Percent-encodes a value for use inside one URL path segment.
+fn encode_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        let ch = byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Like [`substitute`], but encodes every captured value as one path segment
+/// so a captured `a/b` cannot change the path structure.
+pub fn substitute_path(template: &str, vars: &Vars) -> String {
+    if vars.is_empty() || !template.contains("${") {
+        return template.to_owned();
+    }
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        match after.find('}') {
+            Some(end) => {
+                let name = &after[..end];
+                match vars.get(name) {
+                    Some(value) => out.push_str(&encode_segment(value)),
+                    None => {
+                        out.push_str("${");
+                        out.push_str(name);
+                        out.push('}');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn substitute(template: &str, vars: &Vars) -> String {
     if vars.is_empty() || !template.contains("${") {
         return template.to_owned();
@@ -142,6 +190,14 @@ pub fn substitute(template: &str, vars: &Vars) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_substitution_encodes_each_segment() {
+        let mut vars = Vars::new();
+        vars.insert("id".to_owned(), "a/b c".to_owned());
+        assert_eq!(substitute_path("/items/${id}", &vars), "/items/a%2Fb%20c");
+        assert_eq!(substitute("/items/${id}", &vars), "/items/a/b c");
+    }
 
     #[test]
     fn compiles_and_extracts_sources() {

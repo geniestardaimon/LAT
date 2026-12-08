@@ -11,6 +11,7 @@ LAT - authorized load analysis. Measures, never crashes.
 Usage: lat [OPTIONS] [TARGET] [COMMAND]
 
 Commands:
+  init     Write a starter config file and exit
   compare  Compare two JSON reports and flag regressions
   import   Convert a recorded document into a LAT scenario
   agent    Serve distributed jobs for a master running `lat --agents`

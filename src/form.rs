@@ -240,11 +240,8 @@ impl FormData {
     pub fn storage_safe(&self) -> (Self, bool) {
         let (headers, removed_headers) = strip_sensitive_headers(&self.headers);
         let removed_body = !self.body.is_empty();
-        let body = if removed_body {
-            format!("<redacted: {} bytes>", self.body.len())
-        } else {
-            String::new()
-        };
+        // Never keep a placeholder that could be replayed as a request body.
+        let body = String::new();
         // The target may carry a query-string API key; archives and profiles
         // must not keep it even though the run itself needs the raw URL.
         let target = crate::report::redact_url(&self.target);
@@ -511,7 +508,25 @@ pub fn runs_dir() -> PathBuf {
 }
 
 pub fn load_profiles() -> Profiles {
-    load_profiles_from(&profiles_path()).unwrap_or_default()
+    let path = profiles_path();
+    match load_profiles_from(&path) {
+        Ok(profiles) => profiles,
+        Err(err) => {
+            if path.exists() {
+                let backup = path.with_extension("json.corrupt");
+                let moved = std::fs::rename(&path, &backup).is_ok();
+                eprintln!(
+                    "lat: could not read profiles ({err:#}); {}",
+                    if moved {
+                        format!("kept a copy at {}", backup.display())
+                    } else {
+                        "starting with an empty profile list".to_owned()
+                    }
+                );
+            }
+            Profiles::default()
+        }
+    }
 }
 
 pub fn load_profiles_from(path: &Path) -> Result<Profiles> {
@@ -841,6 +856,7 @@ mod config_tests {
         assert!(safe.bearer.is_empty());
         assert_eq!(safe.proxy, "http://127.0.0.1:8080");
         assert!(!safe.headers.contains("Authorization"));
+        assert!(safe.body.is_empty());
     }
 
     #[test]
@@ -854,6 +870,23 @@ mod config_tests {
         assert!(!safe.target.contains("token"));
         assert!(!safe.target.contains("secret"));
         assert!(!safe.target.contains("frag"));
+    }
+
+    #[test]
+    fn explicit_concurrency_is_not_overridden_by_an_open_config() {
+        let data = FormData {
+            mode: RunMode::Open,
+            rate: 250,
+            concurrency: 40,
+            ..FormData::default()
+        };
+        let mut cli = Cli::parse_from(["lat", "http://cli/", "-c", "7"]);
+        data.apply_with(&mut cli, |id| id == "concurrency").unwrap();
+        assert!(
+            cli.rate.is_none(),
+            "a config rate must not win over explicit -c"
+        );
+        assert_eq!(cli.concurrency, 7);
     }
 
     #[test]
@@ -940,7 +973,13 @@ impl FormData {
         if !explicit("target") && cli.target.is_none() && !self.target.trim().is_empty() {
             cli.target = Some(self.target.trim().to_owned());
         }
-        if !explicit("rate") && self.mode == RunMode::Open && cli.rate.is_none() {
+        if !explicit("rate")
+            && !explicit("concurrency")
+            && self.mode == RunMode::Open
+            && cli.rate.is_none()
+        {
+            // An explicit -c selects closed-loop; a config file must not
+            // silently turn it into an open-loop rate.
             cli.rate = Some(self.rate.max(1));
         }
         if !explicit("concurrency") {

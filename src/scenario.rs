@@ -116,10 +116,13 @@ impl Plan {
         if file.steps.len() > crate::limits::MAX_RAMP_STAGES {
             bail!("scenario has too many steps (limit 1000)");
         }
-        let base = target
-            .url
-            .join("/")
-            .context("target URL has no usable origin")?;
+        let mut base = target.url.clone();
+        base.set_query(None);
+        base.set_fragment(None);
+        if !base.path().ends_with('/') {
+            let directory = format!("{}/", base.path());
+            base.set_path(&directory);
+        }
 
         let mut steps = Vec::with_capacity(file.steps.len());
         for (index, step) in file.steps.into_iter().enumerate() {
@@ -166,6 +169,36 @@ impl Plan {
                 captures,
             });
         }
+        // Every `${name}` in a path, header or body must be produced by some
+        // capture; otherwise it would be sent literally.
+        let known: std::collections::BTreeSet<&str> = steps
+            .iter()
+            .flat_map(|step| step.captures.iter().map(|capture| capture.name.as_str()))
+            .collect();
+        for step in &steps {
+            let mut texts: Vec<&str> = vec![step.uri.as_str(), step.body.as_str()];
+            for (_, value) in &step.headers {
+                texts.push(value.as_str());
+            }
+            for text in texts {
+                let mut rest = text;
+                while let Some(start) = rest.find("${") {
+                    let after = &rest[start + 2..];
+                    let Some(end) = after.find('}') else {
+                        bail!("step {} has an unterminated placeholder", step.name);
+                    };
+                    let name = &after[..end];
+                    if !known.contains(name) {
+                        bail!(
+                            "step {} uses unknown placeholder ${{{name}}}; no step captures it",
+                            step.name
+                        );
+                    }
+                    rest = &after[end + 1..];
+                }
+            }
+        }
+
         let mut cumulative = Vec::with_capacity(steps.len());
         let mut running = 0u64;
         for step in &steps {
@@ -259,6 +292,7 @@ impl Plan {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ScenarioFile {
     #[serde(default)]
     name: Option<String>,
@@ -276,6 +310,7 @@ struct ScenarioFile {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StepFile {
     #[serde(default)]
     name: Option<String>,
@@ -297,6 +332,7 @@ struct StepFile {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StageFile {
     duration: String,
     #[serde(default)]
@@ -351,12 +387,19 @@ fn resolve_uri(base: &Url, path: &str) -> Result<String> {
     if trimmed.is_empty() {
         bail!("empty path");
     }
+    let origin = base.origin().ascii_serialization();
     let joined = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         trimmed.to_owned()
     } else if trimmed.starts_with('/') {
-        format!("{}{}", base.origin().ascii_serialization(), trimmed)
+        format!("{origin}{trimmed}")
     } else {
-        format!("{}/{}", base.origin().ascii_serialization(), trimmed)
+        // Relative paths resolve under the target's own directory, not the
+        // site root.
+        let mut directory = base.path().to_owned();
+        if !directory.ends_with('/') {
+            directory.push('/');
+        }
+        format!("{origin}{directory}{trimmed}")
     };
     let authority = joined
         .split_once("://")
@@ -515,7 +558,12 @@ mod tests {
         );
         let plan = Plan::build(file, std::path::Path::new("."), &target(), &cli(true)).unwrap();
         assert_eq!(plan.steps.len(), 2);
-        assert_eq!(plan.steps[1].uri, "http://127.0.0.1:8099/search?q=rust");
+        // Relative step paths resolve under the target path (/base/), so an
+        // API mounted below the site root keeps its prefix.
+        assert_eq!(
+            plan.steps[1].uri,
+            "http://127.0.0.1:8099/base/search?q=rust"
+        );
         assert_eq!(plan.think, std::time::Duration::from_millis(10));
         let ramp = plan.ramp.clone().unwrap();
         assert_eq!(ramp.total(), std::time::Duration::from_secs(2));
@@ -598,7 +646,7 @@ pub fn render_path_with(
     row: Option<&BTreeMap<String, String>>,
     vars: &crate::capture::Vars,
 ) -> String {
-    render_path(&crate::capture::substitute(template, vars), row)
+    render_path(&crate::capture::substitute_path(template, vars), row)
 }
 
 pub fn render_path(template: &str, row: Option<&BTreeMap<String, String>>) -> String {

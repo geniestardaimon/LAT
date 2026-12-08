@@ -252,6 +252,12 @@ fn parse_duration(raw: &str) -> Result<Duration, String> {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Write a starter config file and exit.
+    Init {
+        /// Destination for the starter config.
+        #[arg(default_value = "lat.json")]
+        path: PathBuf,
+    },
     /// Compare two JSON reports and flag regressions.
     Compare {
         /// Baseline report (the older run).

@@ -32,6 +32,7 @@ pub struct Outcome {
     pub cfg: Arc<Config>,
     pub summary: Summary,
     pub form: FormData,
+    pub checks: Vec<Check>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +113,11 @@ impl App {
     ) -> Result<Option<Outcome>> {
         loop {
             self.poll_run().await;
+            if self.screen == Screen::Setup {
+                // The setup form owns the status line; keep it in sync with
+                // actions taken on other screens (profile load, save errors).
+                self.form.message = self.message.clone();
+            }
             while event::poll(Duration::ZERO)? {
                 if let Event::Key(key) = event::read()? {
                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
@@ -318,7 +324,15 @@ impl App {
         if !stop {
             return;
         }
-        if let Some(run) = self.run.take() {
+        if let Some(run) = self.run.as_mut() {
+            if run.cfg.interruptible() {
+                if let Some(flag) = run.cfg.interrupt.as_ref() {
+                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.message =
+                    Some("stopping; the partial measurement will be reported".to_owned());
+                return;
+            }
             run.handle.abort();
         }
         self.screen = Screen::Setup;
@@ -356,9 +370,7 @@ impl App {
                         return;
                     }
                 };
-                if !checks.is_empty() {
-                    self.checks = checks;
-                }
+                self.checks = checks;
                 if target.is_local {
                     self.launch(target, cfg, data);
                 } else {
@@ -383,8 +395,11 @@ impl App {
         let cli = data.to_cli()?;
         let target = guard::validate(&data.target)?;
         guard::enforce_caps(&cli)?;
-        let cfg = Arc::new(Config::from_cli(&cli, &target)?);
-        Ok((target, cfg, data))
+        let mut cfg = Config::from_cli(&cli, &target)?;
+        if cfg.interruptible() {
+            cfg.interrupt = Some(Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        }
+        Ok((target, Arc::new(cfg), data))
     }
 
     fn launch(&mut self, target: Target, cfg: Arc<Config>, data: FormData) {
@@ -519,6 +534,7 @@ impl App {
                     cfg,
                     summary,
                     form: data,
+                    checks: self.checks.clone(),
                 });
                 self.message = Some(notes.join("   "));
                 self.screen = Screen::Results;

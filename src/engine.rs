@@ -449,7 +449,7 @@ impl Config {
                 .with_context(|| format!("invalid header name '{name}'"))?;
             let parsed_value = HeaderValue::from_str(value)
                 .with_context(|| format!("invalid header value for '{name}'"))?;
-            base_headers.insert(parsed, parsed_value);
+            base_headers.append(parsed, parsed_value);
         }
         let mode = match cli.rate {
             Some(rate) => Mode::Open {
@@ -592,8 +592,11 @@ fn build_auth(cli: &Cli, headers: &[(String, String)]) -> Result<Option<String>>
         return Ok(Some(format!("Bearer {}", token.trim())));
     }
     if let Some(credentials) = &cli.basic {
-        if !credentials.contains(':') {
-            bail!("--basic expects USER:PASS");
+        let (user, password) = credentials
+            .split_once(':')
+            .context("--basic expects USER:PASS")?;
+        if user.is_empty() || password.is_empty() {
+            bail!("--basic needs a non-empty user and password");
         }
         let encoded = base64::engine::general_purpose::STANDARD.encode(credentials);
         return Ok(Some(format!("Basic {encoded}")));
