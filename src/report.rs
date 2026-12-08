@@ -191,6 +191,7 @@ fn looks_like_secret(segment: &str) -> bool {
 struct JsonReport<'a> {
     tool: &'static str,
     version: &'static str,
+    schema_version: u32,
     target: &'a str,
     mode: &'a str,
     started_unix: u64,
@@ -312,6 +313,7 @@ pub fn write_json(path: &str, target: &Target, cfg: &Config, summary: &Summary) 
     let report = JsonReport {
         tool: "lat",
         version: env!("CARGO_PKG_VERSION"),
+        schema_version: 1,
         target: &public_target,
         mode: &mode,
         started_unix: manifest.started_unix,

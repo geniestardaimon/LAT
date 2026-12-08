@@ -29,7 +29,7 @@ impl Events {
     /// Feed a chunk of the response body and return the byte length of every
     /// complete event found so far. A multi-line `data:` block is one event,
     /// dispatched by the blank line that ends it.
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<usize> {
+    pub fn push(&mut self, chunk: &[u8], events: &mut Vec<usize>) {
         self.pending.extend_from_slice(chunk);
         if self.skip_lf {
             if self.pending.first() == Some(&b'\n') {
@@ -43,7 +43,7 @@ impl Events {
                 self.pending.drain(..3);
             }
         }
-        let mut events = Vec::new();
+        events.clear();
         let mut consumed = 0usize;
         while self.scanned < self.pending.len() {
             let rest = &self.pending[self.scanned..];
@@ -68,7 +68,7 @@ impl Events {
                 1
             };
             let line = self.pending[consumed..end].to_vec();
-            self.process_line(&line, &mut events);
+            self.process_line(&line, events);
             consumed = end + terminator;
             self.scanned = consumed;
         }
@@ -84,7 +84,6 @@ impl Events {
             self.data.clear();
             self.saw_data = false;
         }
-        events
     }
 
     fn process_line(&mut self, line: &[u8], events: &mut Vec<usize>) {
@@ -119,26 +118,32 @@ impl Events {
 mod tests {
     use super::*;
 
+    fn feed(parser: &mut Events, chunk: &[u8]) -> Vec<usize> {
+        let mut events = Vec::new();
+        parser.push(chunk, &mut events);
+        events
+    }
+
     #[test]
     fn counts_events_not_lines() {
         let mut events = Events::new();
-        assert!(events.push(b"event: ping\nda").is_empty());
-        assert_eq!(events.push(b"ta: hello\r\n\n"), vec![5]);
-        assert!(events.push(b"data:wor").is_empty());
-        assert_eq!(events.push(b"ld\n\n"), vec![5]);
-        assert!(events.push(b": comment\n\n").is_empty());
-        assert_eq!(events.push(b"data: a\ndata: b\n\n"), vec![3]);
-        assert_eq!(events.push(b"data: x\r\r"), vec![1]);
+        assert!(feed(&mut events, b"event: ping\nda").is_empty());
+        assert_eq!(feed(&mut events, b"ta: hello\r\n\n"), vec![5]);
+        assert!(feed(&mut events, b"data:wor").is_empty());
+        assert_eq!(feed(&mut events, b"ld\n\n"), vec![5]);
+        assert!(feed(&mut events, b": comment\n\n").is_empty());
+        assert_eq!(feed(&mut events, b"data: a\ndata: b\n\n"), vec![3]);
+        assert_eq!(feed(&mut events, b"data: x\r\r"), vec![1]);
         let mut bom = Events::new();
-        assert_eq!(bom.push(b"\xEF\xBB\xBFdata: bom\n\n"), vec![3]);
+        assert_eq!(feed(&mut bom, b"\xEF\xBB\xBFdata: bom\n\n"), vec![3]);
     }
 
     #[test]
     fn discards_an_oversized_line() {
         let mut events = Events::new();
         let huge = vec![b'x'; MAX_LINE_BYTES + 1];
-        assert!(events.push(&huge).is_empty());
+        assert!(feed(&mut events, &huge).is_empty());
         assert!(events.pending.is_empty());
-        assert_eq!(events.push(b"data: ok\n\n"), vec![2]);
+        assert_eq!(feed(&mut events, b"data: ok\n\n"), vec![2]);
     }
 }

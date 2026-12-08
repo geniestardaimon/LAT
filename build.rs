@@ -1,6 +1,17 @@
 use std::process::Command;
 
 fn main() {
+    // VERSION and Cargo.toml must agree; a release that bumps one and forgets
+    // the other would ship a binary lying about itself.
+    let version = std::fs::read_to_string("VERSION")
+        .map(|text| text.trim().to_owned())
+        .unwrap_or_default();
+    let package = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    if !version.is_empty() && version != package {
+        panic!("VERSION says {version} but Cargo.toml says {package}");
+    }
+    println!("cargo:rerun-if-changed=VERSION");
+
     let commit = std::env::var("LAT_BUILD_COMMIT")
         .ok()
         .map(|value| value.trim().to_owned())

@@ -280,7 +280,7 @@ impl Plan {
         x ^= x << 17;
         *rng = x;
         let total = *self.cumulative.last().unwrap_or(&1);
-        let point = (x >> 33) % total;
+        let point = x % total;
         self.cumulative.partition_point(|bound| *bound <= point)
     }
 

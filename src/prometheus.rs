@@ -10,6 +10,7 @@ use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 use crate::engine::LiveSink;
 use crate::metrics::Summary;
@@ -19,13 +20,20 @@ pub async fn serve(
     sink: Arc<LiveSink>,
     token: Option<String>,
 ) -> Result<()> {
+    let limit = Arc::new(Semaphore::new(crate::limits::MAX_PROMETHEUS_CONNECTIONS));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
+            continue;
+        };
+        let Ok(permit) = limit.clone().try_acquire_owned() else {
+            // Over the connection budget: drop the socket instead of spawning
+            // an unbounded number of tasks.
             continue;
         };
         let sink = sink.clone();
         let token = token.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let io = TokioIo::new(stream);
             let service = service_fn(move |request| {
                 let sink = sink.clone();
@@ -65,9 +73,11 @@ fn respond(
 fn token_matches(header: Option<&str>, expected: Option<&str>) -> bool {
     match expected {
         None => true,
-        Some(token) => match header.and_then(|value| value.strip_prefix("Bearer ")) {
-            Some(value) => constant_time_eq(value.as_bytes(), token.as_bytes()),
-            None => false,
+        Some(token) => match header.and_then(|value| value.split_once(' ')) {
+            Some((scheme, value)) if scheme.eq_ignore_ascii_case("bearer") => {
+                constant_time_eq(value.as_bytes(), token.as_bytes())
+            }
+            _ => false,
         },
     }
 }
@@ -178,6 +188,9 @@ pub fn render(summary: &Summary) -> String {
         "99th percentile latency corrected for open-loop queueing in milliseconds.",
         summary.corrected_ms.p99,
     );
+    out.push_str(
+        "# HELP lat_status_total HTTP responses by status code.\n# TYPE lat_status_total counter\n",
+    );
     for (code, count) in &summary.status_codes {
         out.push_str(&format!("lat_status_total{{code=\"{code}\"}} {count}\n"));
     }
@@ -199,6 +212,7 @@ mod tests {
         assert!(text.contains("lat_requests_total 10"));
         assert!(text.contains("lat_errors_total 1"));
         assert!(text.contains("lat_rps 5.000000"));
+        assert!(text.contains("# HELP lat_status_total"));
         assert!(text.contains("lat_status_total{code=\"200\"} 10"));
         assert!(text.contains("lat_info{version="));
     }
@@ -207,6 +221,7 @@ mod tests {
     fn token_matching_is_strict() {
         assert!(token_matches(None, None));
         assert!(token_matches(Some("Bearer secret"), Some("secret")));
+        assert!(token_matches(Some("bearer secret"), Some("secret")));
         assert!(!token_matches(Some("Bearer other"), Some("secret")));
         assert!(!token_matches(None, Some("secret")));
         assert!(!token_matches(Some("secret"), Some("secret")));

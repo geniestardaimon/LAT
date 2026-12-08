@@ -15,6 +15,9 @@ pub fn parse(input: &str) -> Result<Duration, String> {
             return Err(format!("invalid duration '{input}'"));
         }
         let (number, tail) = rest.split_at(number_len);
+        if number.starts_with('.') || number.ends_with('.') || number.matches('.').count() > 1 {
+            return Err(format!("invalid duration '{input}'"));
+        }
         let value: f64 = number
             .parse()
             .map_err(|_| format!("invalid duration '{input}'"))?;
@@ -54,6 +57,8 @@ pub fn format_duration(duration: Duration) -> String {
         format!("{}m", seconds / 60.0)
     } else if seconds.fract() == 0.0 {
         format!("{seconds:.0}s")
+    } else if duration.as_millis() == 0 {
+        format!("{}us", duration.as_micros())
     } else {
         format!("{}ms", duration.as_millis())
     }
@@ -103,6 +108,9 @@ mod tests {
         assert_eq!(parse("10").unwrap(), Duration::from_secs(10));
         assert!(parse("10x").is_err());
         assert!(parse("").is_err());
+        assert!(parse("..5s").is_err());
+        assert!(parse("5..s").is_err());
+        assert!(parse("5s.").is_err());
     }
 
     #[test]
@@ -110,6 +118,7 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(10)), "10s");
         assert_eq!(format_duration(Duration::from_secs(3600)), "1h");
         assert_eq!(format_duration(Duration::from_millis(1500)), "1500ms");
+        assert_eq!(format_duration(Duration::from_micros(500)), "500us");
         assert!(parse("2d").is_ok());
         assert!(parse("8d").is_err());
     }

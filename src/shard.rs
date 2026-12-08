@@ -317,6 +317,7 @@ pub fn merge(reports: &[ShardReport]) -> Result<Summary> {
             checks_failed: merged.checks_failed,
             capture_errors: merged.capture_errors,
             bytes: merged.bytes,
+            // Steps are active for the whole merged window; see engine::step_summary.
             rps: merged.completed as f64 / elapsed_s.max(1e-9),
             latency_ms: Percentiles::from_hist_us(&merged.latency_us),
             ttfb_ms: Percentiles::from_hist_us(&merged.ttfb_us),

@@ -73,7 +73,7 @@ function Invoke-Run([string]$exe, [int]$duration, [string]$json) {
         rps = [double]$report.rps
         p50 = [double]$report.latency_ms.p50
         p99 = [double]$report.latency_ms.p99
-        errors = [double]$report.transport_errors + [double]$report.http_errors + [double]$report.server_errors
+        errors = [double]$report.transport_errors + [double]$report.http_errors
         cpu = $cpu
     }
 }

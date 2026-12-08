@@ -1183,6 +1183,8 @@ fn collect_step_stats(workers: &[SharedStats], plan: &Plan) -> Vec<(String, Work
 }
 
 fn step_summary(name: &str, stats: &WorkerStats, elapsed: Duration) -> StepSummary {
+    // Every step is eligible for the whole run (the plan picks by weight), so
+    // the run-wide elapsed is the correct denominator for a step's rps.
     let seconds = elapsed.as_secs_f64().max(1e-9);
     StepSummary {
         name: name.to_owned(),
@@ -1848,6 +1850,7 @@ async fn sse_worker(
         let status = response.status().as_u16();
         let mut body = response.into_body();
         let mut events = crate::sse::Events::new();
+        let mut found = Vec::new();
         let mut last = Instant::now();
         let mut healthy = false;
         loop {
@@ -1866,10 +1869,11 @@ async fn sse_worker(
                         Ok(data) => data,
                         Err(_) => Bytes::new(),
                     };
-                    for bytes in events.push(&chunk) {
+                    events.push(&chunk, &mut found);
+                    for bytes in &found {
                         healthy = true;
                         let at = Instant::now();
-                        stats.record_raw_success(status, at.duration_since(last), bytes as u64);
+                        stats.record_raw_success(status, at.duration_since(last), *bytes as u64);
                         last = at;
                     }
                 }

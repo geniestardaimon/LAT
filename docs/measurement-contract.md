@@ -37,7 +37,8 @@ Summary fields:
 
 `attempted`, `completed`, `transport_errors`, `http_errors`, `server_errors`, `ok`,
 `checks_failed`, `bytes`, `elapsed_s`, `rps`, `throughput_mib_s`, `dropped`, `latency_ms`,
-`ttfb_ms`, `corrected_ms`, `queue_ms`, `status_codes`, `timeline`, `steps`.
+`ttfb_ms`, `corrected_ms`, `queue_ms`, `status_codes`, `timeline`, `steps`. The JSON
+report carries `schema_version: 1` next to `tool` and `version`.
 
 Each percentile block (`latency_ms`, `ttfb_ms`, `corrected_ms`, `queue_ms`) has
 `p50`, `p90`, `p99`, `p999`, `min`, `max`, `mean`, `stdev` in milliseconds.

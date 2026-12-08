@@ -61,6 +61,8 @@ pub const MAX_CONNECTIONS: usize = 16;
 pub const MAX_JOBS: usize = 4;
 /// Agent handshake window.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Simultaneous Prometheus scrape connections.
+pub const MAX_PROMETHEUS_CONNECTIONS: usize = 32;
 
 /// Sampler and adaptive-controller tick.
 pub const TICK_PERIOD: Duration = Duration::from_secs(1);

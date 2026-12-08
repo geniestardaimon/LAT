@@ -19,7 +19,7 @@ usage: scripts/soak.sh [-t URL] [-r RATE] [-d DURATION] [-s SAMPLES] [-w WARMUP_
   -r, --rate       open-loop request rate  (default 500)
   -d, --duration   run duration            (default 1h)
   -s, --sample     RSS sample interval     (default 10 seconds)
-  -w, --warmup     warmup baseline seconds (default 300)
+  -w, --warmup     warmup baseline seconds (default 600)
   -o, --out        CSV output path         (default bench/soak.csv)
   -j, --json       JSON summary path       (default bench/soak.json)
 EOF

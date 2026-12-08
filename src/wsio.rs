@@ -36,11 +36,12 @@ type BoxedStream = Box<dyn Stream>;
 type Socket = tokio_tungstenite::WebSocketStream<BoxedStream>;
 
 fn websocket_config() -> WebSocketConfig {
-    WebSocketConfig {
-        max_message_size: Some(MAX_MESSAGE_BYTES),
-        max_frame_size: Some(MAX_FRAME_BYTES),
-        ..WebSocketConfig::default()
-    }
+    // WebSocketConfig is non_exhaustive in tungstenite 0.29, so start from the
+    // defaults and override the two limits LAT cares about.
+    let mut config = WebSocketConfig::default();
+    config.max_message_size = Some(MAX_MESSAGE_BYTES);
+    config.max_frame_size = Some(MAX_FRAME_BYTES);
+    config
 }
 
 fn request_for(
