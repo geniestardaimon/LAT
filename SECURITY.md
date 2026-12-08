@@ -28,11 +28,15 @@ the output of `lat --version`. Do not open a public issue for a vulnerability.
   written because the scenario needs them; redact query-string secrets before importing an
   untrusted HAR or OpenAPI file.
 - `--prometheus` binds loopback addresses only. `--insecure` prints a warning.
-- Distributed runs (`lat agent`) are opt-in and single-operator: an agent always requires a
-  non-empty token, compares SHA-256 digests in constant time, refuses any non-loopback target
-  unless started with `--allow-public`, logs every accepted job target, and re-applies the same
-  ceilings as a local run. The protocol is newline-delimited JSON over plaintext TCP, so keep it
-  on a trusted network or tunnel it.
+- Distributed runs (`lat agent`) are opt-in and single-operator. The protocol is
+  newline-delimited JSON over TLS. The agent's self-signed certificate is generated under the
+  LAT data directory (or supplied with `--tls-cert`/`--tls-key`) and pinned by SHA-256
+  fingerprint on the master. The token is sent before the job, compared as SHA-256 digests in
+  constant time, never stored in the job body, and read with a 4 KiB / 5 s authentication bound.
+  Every job carries a timestamp, a random nonce and an HMAC-SHA256 signature; stale jobs
+  (±5 minutes) and replays are rejected. An agent refuses any non-loopback target unless started
+  with `--allow-public`, logs every accepted job target, and re-applies the same ceilings as a
+  local run. Reports are capped at 16 MiB; a failed agent makes the run exit 2.
 - `--ws` and `--sse` connect to the pinned address, honour `-H` and `--bearer`/`--basic`, and
   reject `--proxy` and `--cookie-jar`. `--ws` honours the TLS flags. Scenarios, agents and shard
   children re-apply the same gate; a shard child only trusts its parent when it also received

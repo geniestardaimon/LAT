@@ -185,7 +185,8 @@ mod tests {
             ws_message: "ping".to_owned(),
             sse: false,
             agents: Vec::new(),
-            agent_token: None,
+            agent_tokens: Vec::new(),
+            agent_fingerprints: Vec::new(),
         };
         let backend = TestBackend::new(110, 34);
         let mut terminal = Terminal::new(backend).unwrap();

@@ -356,24 +356,67 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
             }
         }
     }
-    if cli.agents.is_some() {
-        if cli.agent_token.is_none()
-            && std::env::var("LAT_AGENT_TOKEN")
-                .map(|token| token.is_empty())
-                .unwrap_or(true)
-        {
-            bail!("--agents requires --agent-token (or LAT_AGENT_TOKEN)");
-        }
-        if cli
+    let agent_count = cli
+        .agents
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .filter(|item| !item.trim().is_empty())
+                .count()
+        })
+        .unwrap_or(0);
+    if agent_count > 0 {
+        let tokens: Vec<&str> = cli
             .agent_token
             .as_deref()
-            .is_some_and(|token| token.is_empty())
-        {
-            bail!("--agent-token must not be empty");
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let env_token = std::env::var("LAT_AGENT_TOKEN")
+            .ok()
+            .filter(|token| !token.is_empty());
+        if tokens.is_empty() && env_token.is_none() {
+            bail!("--agents requires --agent-token (or LAT_AGENT_TOKEN)");
+        }
+        if tokens.len() > 1 && tokens.len() != agent_count {
+            bail!(
+                "give one --agent-token value or exactly one per agent ({agent_count} agents, {} tokens)",
+                tokens.len()
+            );
+        }
+        let fingerprints: Vec<&str> = cli
+            .agent_fingerprint
+            .as_deref()
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if fingerprints.is_empty() {
+            bail!("--agents requires --agent-fingerprint (the agent prints it at startup)");
+        }
+        if fingerprints.len() > 1 && fingerprints.len() != agent_count {
+            bail!(
+                "give one --agent-fingerprint value or exactly one per agent ({agent_count} agents, {} fingerprints)",
+                fingerprints.len()
+            );
+        }
+        for fingerprint in fingerprints {
+            if fingerprint.len() != 64 || !fingerprint.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                bail!("--agent-fingerprint must be 64 hex characters per agent");
+            }
         }
         if !matches!(scheme.as_str(), "http" | "https") {
             bail!("--agents needs an http:// or https:// target");
         }
+    } else if cli.agent_fingerprint.is_some() {
+        bail!("--agent-fingerprint requires --agents");
     }
     if cli
         .prometheus_token

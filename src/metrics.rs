@@ -226,7 +226,7 @@ fn to_micros(duration: Duration) -> u64 {
     (duration.as_micros().min(MAX_SAMPLE_US as u128)) as u64
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Percentiles {
     pub p50: f64,
     pub p90: f64,
@@ -257,7 +257,7 @@ impl Percentiles {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StepSummary {
     pub name: String,
     pub attempted: u64,
@@ -310,6 +310,9 @@ pub struct Summary {
     pub capture_errors: u64,
     pub timeline: Vec<Sample>,
     pub steps: Vec<StepSummary>,
+    /// Distributed only: agents that failed and are missing from the totals.
+    #[serde(default)]
+    pub agents_failed: u64,
 }
 
 impl Summary {
@@ -379,5 +382,6 @@ pub fn summarize(stats: WorkerStats, elapsed: Duration, dropped: u64) -> Summary
         capture_errors: stats.capture_errors,
         timeline: Vec::new(),
         steps: Vec::new(),
+        agents_failed: 0,
     }
 }

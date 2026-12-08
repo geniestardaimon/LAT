@@ -89,12 +89,18 @@ pub struct Cli {
     pub sse: bool,
 
     /// Spread the closed-loop run across remote agents: a comma-separated list
-    /// of host:port addresses. Requires --agent-token.
+    /// of host:port addresses. Requires --agent-token and --agent-fingerprint.
     #[arg(long, value_name = "ADDR,...")]
     pub agents: Option<String>,
 
-    /// Shared token presented to every agent (or set LAT_AGENT_TOKEN).
-    #[arg(long)]
+    /// Agent TLS certificate fingerprints (sha256 hex), one per agent or a
+    /// single value shared by all. The agent prints its fingerprint at startup.
+    #[arg(long, value_name = "HEX,...")]
+    pub agent_fingerprint: Option<String>,
+
+    /// Agent token(s): one shared token or one per agent, comma-separated (or
+    /// set LAT_AGENT_TOKEN for a single agent).
+    #[arg(long, value_name = "TOKEN,...")]
     pub agent_token: Option<String>,
 
     /// Test duration, e.g. 10s, 500ms, 1m.
@@ -279,6 +285,13 @@ pub enum Command {
         /// Shared token; required for every bind (or LAT_AGENT_TOKEN).
         #[arg(long)]
         token: Option<String>,
+        /// TLS certificate PEM for the agent. Defaults to a generated
+        /// certificate kept under the LAT data directory.
+        #[arg(long, value_name = "PATH")]
+        tls_cert: Option<std::path::PathBuf>,
+        /// TLS private key PEM for the agent.
+        #[arg(long, value_name = "PATH")]
+        tls_key: Option<std::path::PathBuf>,
         /// Allow jobs that target public addresses (refused by default).
         #[arg(long)]
         allow_public: bool,

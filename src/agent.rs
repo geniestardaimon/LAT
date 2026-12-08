@@ -1,39 +1,46 @@
 //! Distributed runs: a small master/agent protocol that splits concurrency
 //! across machines and merges their histograms.
+//!
+//! The protocol is newline-delimited JSON over TLS. The agent's self-signed
+//! certificate is pinned by fingerprint on the master, the token travels only
+//! inside the TLS stream before the job, and every job carries a timestamp,
+//! a random nonce and an HMAC so a captured job cannot be replayed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use hdrhistogram::serialization::{Serializer, V2Serializer};
 use hdrhistogram::Histogram;
+use rand::RngCore as _;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
+use tokio_rustls::client::TlsStream as ClientStream;
+use tokio_rustls::server::TlsStream as ServerStream;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use clap::Parser;
 
 use crate::cli::Cli;
 use crate::engine::{self, Config};
 use crate::guard;
-use crate::metrics::{Summary, WorkerStats};
-
-/// How long the master waits for an agent to accept and answer a job.
-use crate::limits::HANDSHAKE_TIMEOUT;
-/// Connections the agent serves at the same time.
-use crate::limits::MAX_CONNECTIONS;
-/// Jobs the agent runs at the same time.
-use crate::limits::MAX_JOBS;
-/// Upper bound for one protocol line, in bytes.
-use crate::limits::MAX_LINE_BYTES;
+use crate::limits::{
+    AGENT_AUTH_TIMEOUT, AGENT_REPLAY_WINDOW, HANDSHAKE_TIMEOUT, MAX_AGENT_AUTH_BYTES,
+    MAX_AGENT_JOB_BYTES, MAX_AGENT_REPORT_BYTES, MAX_CONNECTIONS, MAX_JOBS,
+};
+use crate::metrics::{Sample, StepSummary, Summary, WorkerStats};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Job {
-    #[serde(default)]
-    pub token: Option<String>,
     pub target: String,
     pub concurrency: u64,
     pub duration_secs: u64,
@@ -62,6 +69,39 @@ pub struct Job {
     pub no_http2: bool,
     #[serde(default)]
     pub transport: Option<String>,
+    /// Unix second when the job was issued.
+    #[serde(default)]
+    pub timestamp: u64,
+    /// Random 128-bit nonce, hex encoded.
+    #[serde(default)]
+    pub nonce: String,
+    /// HMAC-SHA256 over the canonical job fields, hex encoded.
+    #[serde(default)]
+    pub signature: String,
+}
+
+impl Job {
+    fn canonical(&self) -> String {
+        format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            self.target,
+            self.concurrency,
+            self.duration_secs,
+            self.timeout_secs,
+            self.method.as_deref().unwrap_or(""),
+            self.timestamp,
+            self.nonce
+        )
+    }
+
+    fn sign(&mut self, token: &str) {
+        self.signature = hex(&hmac_sha256(token.as_bytes(), self.canonical().as_bytes()));
+    }
+
+    fn verify_signature(&self, token: &str) -> bool {
+        let expected = hex(&hmac_sha256(token.as_bytes(), self.canonical().as_bytes()));
+        constant_time_eq(&expected, &self.signature)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,11 +119,17 @@ pub struct Report {
     #[serde(default)]
     pub server_errors: u64,
     #[serde(default)]
+    pub ok: u64,
+    #[serde(default)]
     pub checks_failed: u64,
     #[serde(default)]
     pub capture_errors: u64,
     #[serde(default)]
     pub bytes: u64,
+    #[serde(default)]
+    pub dropped: u64,
+    #[serde(default)]
+    pub elapsed_s: f64,
     #[serde(default)]
     pub latency: String,
     #[serde(default)]
@@ -94,10 +140,17 @@ pub struct Report {
     pub queue: String,
     #[serde(default)]
     pub status: BTreeMap<u16, u64>,
+    #[serde(default)]
+    pub timeline: Vec<Sample>,
+    #[serde(default)]
+    pub steps: Vec<StepSummary>,
 }
 
+type AgentParts = (WorkerStats, u64, f64, Vec<Sample>, Vec<StepSummary>);
+
 impl Report {
-    fn from_stats(stats: &WorkerStats) -> Result<Self> {
+    fn from_run(data: &engine::RunData) -> Result<Self> {
+        let stats = &data.stats;
         Ok(Self {
             error: None,
             attempted: stats.attempted,
@@ -105,18 +158,47 @@ impl Report {
             transport_errors: stats.transport_errors,
             http_errors: stats.http_errors,
             server_errors: stats.server_errors,
+            ok: stats.ok,
             checks_failed: stats.checks_failed,
             capture_errors: stats.capture_errors,
             bytes: stats.bytes,
+            dropped: data.summary.dropped,
+            elapsed_s: data.summary.elapsed_s,
             latency: encode_hist(&stats.latency_us)?,
             ttfb: encode_hist(&stats.ttfb_us)?,
             corrected: encode_hist(&stats.corrected_us)?,
             queue: encode_hist(&stats.queue_us)?,
             status: stats.status.clone(),
+            timeline: data.summary.timeline.clone(),
+            steps: data.summary.steps.clone(),
         })
     }
 
-    fn into_stats(self) -> Result<WorkerStats> {
+    fn failed(message: &str) -> Self {
+        Self {
+            error: Some(message.to_owned()),
+            attempted: 0,
+            completed: 0,
+            transport_errors: 0,
+            http_errors: 0,
+            server_errors: 0,
+            ok: 0,
+            checks_failed: 0,
+            capture_errors: 0,
+            bytes: 0,
+            dropped: 0,
+            elapsed_s: 0.0,
+            latency: String::new(),
+            ttfb: String::new(),
+            corrected: String::new(),
+            queue: String::new(),
+            status: BTreeMap::new(),
+            timeline: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+
+    fn into_parts(self) -> Result<AgentParts> {
         if let Some(error) = self.error {
             bail!("agent failed: {error}");
         }
@@ -126,6 +208,7 @@ impl Report {
         stats.transport_errors = self.transport_errors;
         stats.http_errors = self.http_errors;
         stats.server_errors = self.server_errors;
+        stats.ok = self.ok;
         stats.checks_failed = self.checks_failed;
         stats.capture_errors = self.capture_errors;
         stats.bytes = self.bytes;
@@ -134,7 +217,13 @@ impl Report {
         stats.corrected_us = decode_hist(&self.corrected)?;
         stats.queue_us = decode_hist(&self.queue)?;
         stats.status = self.status;
-        Ok(stats)
+        Ok((
+            stats,
+            self.dropped,
+            self.elapsed_s,
+            self.timeline,
+            self.steps,
+        ))
     }
 }
 
@@ -147,9 +236,9 @@ fn encode_hist(hist: &Histogram<u64>) -> Result<String> {
 }
 
 fn decode_hist(encoded: &str) -> Result<Histogram<u64>> {
-    // The base64 payload is bounded by MAX_LINE_BYTES above. Decode through the
-    // sibling shard path so the declared serialized length and the 1 MiB cap
-    // are both enforced before the deserializer allocates.
+    // The base64 payload is bounded by MAX_AGENT_REPORT_BYTES above. Decode
+    // through the sibling shard path so the declared serialized length and the
+    // 1 MiB histogram cap are both enforced before the deserializer allocates.
     let bytes = base64_decode(encoded).context("invalid histogram encoding")?;
     crate::shard::decode(&bytes).context("cannot deserialize the latency histogram")
 }
@@ -207,7 +296,6 @@ fn base64_decode(input: &str) -> Result<Vec<u8>> {
 }
 
 fn constant_time_eq(left: &str, right: &str) -> bool {
-    use sha2::{Digest as _, Sha256};
     // Compare fixed-size digests so the comparison time never depends on the
     // length of the secret.
     let a = Sha256::digest(left.as_bytes());
@@ -217,6 +305,39 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut padded = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        padded[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        padded[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(padded.map(|byte| byte ^ 0x36));
+    inner.update(message);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(padded.map(|byte| byte ^ 0x5c));
+    outer.update(inner);
+    outer.finalize().into()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
 /// Split the total concurrency across agents, giving the remainder to the
@@ -232,13 +353,217 @@ pub fn split_concurrency(total: usize, agents: usize) -> Vec<u64> {
         .collect()
 }
 
-pub async fn serve(listener: TcpListener, token: Option<String>, allow_public: bool) -> Result<()> {
+// ---------------------------------------------------------------------------
+// TLS identity and certificate pinning
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct Identity {
+    config: Arc<ServerConfig>,
+    pub fingerprint: String,
+}
+
+pub async fn identity(cert: Option<PathBuf>, key: Option<PathBuf>) -> Result<Identity> {
+    let (certs, key) = match (cert, key) {
+        (Some(cert), Some(key)) => load_identity_files(&cert, &key)?,
+        (None, None) => load_or_generate_default()?,
+        _ => bail!("--tls-cert and --tls-key must be given together"),
+    };
+    let fingerprint = hex(&Sha256::digest(certs[0].as_ref()));
+    let config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .context("invalid agent TLS certificate or key")?;
+    Ok(Identity {
+        config: Arc::new(config),
+        fingerprint,
+    })
+}
+
+fn load_identity_files(
+    cert: &Path,
+    key: &Path,
+) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    let cert_bytes =
+        std::fs::read(cert).with_context(|| format!("cannot read {}", cert.display()))?;
+    let key_bytes = std::fs::read(key).with_context(|| format!("cannot read {}", key.display()))?;
+    parse_identity(&cert_bytes, &key_bytes)
+}
+
+fn load_or_generate_default() -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    let path = crate::paths::data_dir().join("agent-tls.pem");
+    if path.exists() {
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("cannot read the agent identity at {}", path.display()))?;
+        if let Ok(identity) = parse_identity(&bytes, &bytes) {
+            return Ok(identity);
+        }
+        eprintln!(
+            "lat: {} is not a usable agent identity; generating a new one",
+            path.display()
+        );
+    }
+    let generated = rcgen::generate_simple_self_signed(vec!["lat-agent".to_owned()])
+        .context("cannot generate the agent TLS certificate")?;
+    let cert = generated.cert.der().to_vec();
+    let key = generated.key_pair.serialize_der();
+    let pem = format!(
+        "{}{}",
+        pem_block("CERTIFICATE", &cert),
+        pem_block("PRIVATE KEY", &key)
+    );
+    if let Err(error) = crate::paths::write_private(&path, pem.as_bytes()) {
+        eprintln!(
+            "lat: cannot persist the agent identity to {} ({error:#}); using it in memory",
+            path.display()
+        );
+    }
+    parse_identity(pem.as_bytes(), pem.as_bytes())
+}
+
+fn parse_identity(
+    cert_bytes: &[u8],
+    key_bytes: &[u8],
+) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    let mut cert_reader = std::io::Cursor::new(cert_bytes);
+    let certs: Vec<CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut cert_reader).collect::<Result<_, _>>()?;
+    if certs.is_empty() {
+        bail!("the agent certificate PEM contains no certificate");
+    }
+    let mut key_reader = std::io::Cursor::new(key_bytes);
+    let key = rustls_pemfile::private_key(&mut key_reader)?
+        .context("the agent key PEM contains no private key")?;
+    Ok((certs, key))
+}
+
+fn pem_block(label: &str, der: &[u8]) -> String {
+    use base64::Engine as _;
+    let body = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut out = format!("-----BEGIN {label}-----\n");
+    for chunk in body.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(chunk).expect("base64 is ASCII"));
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
+}
+
+#[derive(Debug)]
+struct PinnedCertificate {
+    expected: [u8; 32],
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl ServerCertVerifier for PinnedCertificate {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let digest = Sha256::digest(end_entity.as_ref());
+        if digest.as_slice() == self.expected {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General(
+                "agent certificate fingerprint mismatch".to_owned(),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+fn parse_fingerprint(raw: &str) -> Result<[u8; 32]> {
+    let raw = raw.trim();
+    if raw.len() != 64 {
+        bail!("an agent fingerprint must be 64 hex characters");
+    }
+    let mut out = [0u8; 32];
+    for (index, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&raw[index * 2..index * 2 + 2], 16)
+            .context("an agent fingerprint must be hex")?;
+    }
+    Ok(out)
+}
+
+#[allow(deprecated)]
+async fn connect(addr: SocketAddr, fingerprint: [u8; 32]) -> Result<ClientStream<TcpStream>> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = Arc::new(PinnedCertificate {
+        expected: fingerprint,
+        provider,
+    });
+    let config = ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(config));
+    let stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .context("connecting to the agent timed out")?
+        .with_context(|| format!("cannot connect to the agent at {addr}"))?;
+    let name =
+        ServerName::try_from("lat-agent".to_owned()).context("the agent TLS name is invalid")?;
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, connector.connect(name, stream))
+        .await
+        .context("the agent TLS handshake timed out")?
+        .context("the agent TLS handshake failed")
+}
+
+// ---------------------------------------------------------------------------
+// Agent server
+// ---------------------------------------------------------------------------
+
+pub async fn serve(
+    listener: TcpListener,
+    identity: Identity,
+    token: Option<String>,
+    allow_public: bool,
+) -> Result<()> {
     let token = token.filter(|value| !value.is_empty());
     if token.is_none() {
         bail!("the agent requires a non-empty token; pass --token or set LAT_AGENT_TOKEN");
     }
+    let acceptor = TlsAcceptor::from(identity.config);
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let jobs = Arc::new(Semaphore::new(MAX_JOBS));
+    let replay = Arc::new(Mutex::new(HashMap::new()));
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(pair) => pair,
@@ -250,51 +575,95 @@ pub async fn serve(listener: TcpListener, token: Option<String>, allow_public: b
         };
         let token = token.clone();
         let jobs = jobs.clone();
+        let acceptor = acceptor.clone();
+        let replay = replay.clone();
         tokio::spawn(async move {
-            let _ = handle(stream, peer, token, jobs, allow_public).await;
+            let tls = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                Ok(Ok(tls)) => tls,
+                _ => {
+                    drop(permit);
+                    return;
+                }
+            };
+            let _ = handle(tls, peer, token, jobs, replay, allow_public).await;
             drop(permit);
         });
     }
 }
 
 async fn handle(
-    stream: TcpStream,
+    stream: ServerStream<TcpStream>,
     peer: SocketAddr,
     token: Option<String>,
     jobs: Arc<Semaphore>,
+    replay: Arc<Mutex<HashMap<String, u64>>>,
     allow_public: bool,
 ) -> Result<()> {
-    let (read, mut write) = stream.into_split();
-    let reader = BufReader::new(read);
+    let expected = token.context("the agent has no token")?;
+    let (read, mut write) = tokio::io::split(stream);
+    let mut reader = tokio::io::BufReader::new(read);
+
+    // Authenticate before reading a job line, and cap the pre-auth read at a
+    // few KiB so an unauthenticated peer cannot make the agent buffer 1 MiB.
+    let mut auth = String::new();
+    let read = tokio::time::timeout(
+        AGENT_AUTH_TIMEOUT,
+        read_line_bounded(&mut reader, MAX_AGENT_AUTH_BYTES, &mut auth),
+    )
+    .await
+    .context("the agent authentication timed out")??;
+    if read == 0 {
+        return Ok(());
+    }
+    let given = auth
+        .trim_end_matches(['\r', '\n'])
+        .strip_prefix("AUTH ")
+        .unwrap_or("");
+    if !constant_time_eq(&expected, given) {
+        send_failed(&mut write, "unauthorized").await?;
+        return Ok(());
+    }
+
+    let slot = match tokio::time::timeout(HANDSHAKE_TIMEOUT, jobs.acquire_owned()).await {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => return Ok(()),
+        Err(_) => {
+            send_failed(&mut write, "no job slot became free; retry later").await?;
+            return Ok(());
+        }
+    };
+
     let mut line = String::new();
-    let read = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-        reader.take(MAX_LINE_BYTES).read_line(&mut line).await
-    })
+    let read = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        read_line_bounded(&mut reader, MAX_AGENT_JOB_BYTES, &mut line),
+    )
     .await
     .context("the job request timed out")??;
     if read == 0 {
         return Ok(());
     }
     let report = match serde_json::from_str::<Job>(line.trim()) {
-        Ok(job) => {
-            let slot = tokio::time::timeout(HANDSHAKE_TIMEOUT, jobs.acquire_owned()).await;
-            match slot {
-                Ok(Ok(permit)) => {
-                    let report = match run_job(job, token, allow_public).await {
-                        Ok(report) => report,
-                        Err(error) => Report::failed(&format!("{error:#}")),
-                    };
-                    drop(permit);
-                    report
-                }
-                Ok(Err(_)) => return Ok(()),
-                Err(_) => Report::failed("no job slot became free; retry later"),
-            }
-        }
+        Ok(job) => match authorize_job(&job, &expected, &replay) {
+            Ok(()) => match run_job(job, allow_public).await {
+                Ok(report) => report,
+                Err(error) => Report::failed(&format!("{error:#}")),
+            },
+            Err(error) => Report::failed(&format!("{error:#}")),
+        },
         Err(error) => Report::failed(&format!("invalid job from {peer}: {error}")),
     };
+    drop(slot);
+
     let mut body = serde_json::to_vec(&report).context("cannot encode the agent report")?;
     body.push(b'\n');
+    if body.len() as u64 > MAX_AGENT_REPORT_BYTES {
+        body = serde_json::to_vec(&Report::failed(
+            "the agent report is larger than the 16 MiB protocol limit",
+        ))
+        .context("cannot encode the agent report")?;
+        body.push(b'\n');
+    }
     write
         .write_all(&body)
         .await
@@ -303,32 +672,68 @@ async fn handle(
     Ok(())
 }
 
-impl Report {
-    fn failed(message: &str) -> Self {
-        Self {
-            error: Some(message.to_owned()),
-            attempted: 0,
-            completed: 0,
-            transport_errors: 0,
-            http_errors: 0,
-            server_errors: 0,
-            checks_failed: 0,
-            capture_errors: 0,
-            bytes: 0,
-            latency: String::new(),
-            ttfb: String::new(),
-            corrected: String::new(),
-            queue: String::new(),
-            status: BTreeMap::new(),
-        }
+fn authorize_job(job: &Job, token: &str, replay: &Arc<Mutex<HashMap<String, u64>>>) -> Result<()> {
+    if !job.verify_signature(token) {
+        bail!("unauthorized");
     }
+    if job.nonce.len() < 16 || job.nonce.len() > 128 {
+        bail!("invalid job nonce");
+    }
+    let now = unix_now();
+    if job.timestamp.abs_diff(now) > AGENT_REPLAY_WINDOW {
+        bail!(
+            "the job timestamp is outside the ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±{}s window",
+            AGENT_REPLAY_WINDOW
+        );
+    }
+    let mut cache = replay.lock().expect("the replay cache is not poisoned");
+    cache.retain(|_, seen| now.saturating_sub(*seen) <= AGENT_REPLAY_WINDOW);
+    if cache.contains_key(&job.nonce) {
+        bail!("replayed job nonce");
+    }
+    cache.insert(job.nonce.clone(), now);
+    Ok(())
 }
 
-async fn run_job(job: Job, token: Option<String>, allow_public: bool) -> Result<Report> {
-    match (&token, &job.token) {
-        (Some(expected), Some(given)) if constant_time_eq(expected, given) => {}
-        _ => bail!("unauthorized"),
+async fn send_failed<W: AsyncWrite + Unpin>(writer: &mut W, message: &str) -> Result<()> {
+    let mut body = serde_json::to_vec(&Report::failed(message))?;
+    body.push(b'\n');
+    writer.write_all(&body).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+async fn read_line_bounded<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max: u64,
+    line: &mut String,
+) -> Result<usize> {
+    let mut out = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            break;
+        }
+        let take = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map(|index| index + 1)
+            .unwrap_or(available.len());
+        if out.len() as u64 + take as u64 > max {
+            bail!("a protocol line exceeds the {max} byte limit");
+        }
+        out.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if out.last() == Some(&b'\n') {
+            break;
+        }
     }
+    let read = out.len();
+    *line = String::from_utf8(out).context("a protocol line is not UTF-8")?;
+    Ok(read)
+}
+
+async fn run_job(job: Job, allow_public: bool) -> Result<Report> {
     if job.concurrency == 0 {
         bail!("concurrency must be at least 1");
     }
@@ -419,26 +824,31 @@ async fn run_job(job: Job, token: Option<String>, allow_public: bool) -> Result<
     if !target.is_loopback && !allow_public {
         bail!(
             "the agent refuses non-loopback target '{}'; start it with --allow-public to opt in",
-            target.host
+            target.url.host_str().unwrap_or("<unknown>")
         );
     }
     eprintln!(
-        "agent job accepted: {} connections for {}",
+        "lat: agent job accepted: {} connections for {}",
         job.concurrency,
         crate::report::redact_url(target.url.as_str())
     );
     let cfg = Arc::new(Config::from_cli(&cli, &target)?);
     let data = engine::run_data(cfg, Instant::now(), None, false).await?;
-    Report::from_stats(&data.stats)
+    Report::from_run(&data)
 }
+
+// ---------------------------------------------------------------------------
+// Master
+// ---------------------------------------------------------------------------
 
 /// Run one distributed load test across the configured agents.
 pub async fn run(
     cfg: Arc<Config>,
-    mut agents: Vec<SocketAddr>,
-    token: Option<String>,
+    agents: Vec<Vec<SocketAddr>>,
+    tokens: Vec<String>,
+    fingerprints: Vec<String>,
     progress: Option<tokio::sync::watch::Sender<Summary>>,
-) -> Result<Summary> {
+) -> Result<engine::RunData> {
     use crate::engine::Mode;
     let concurrency = match cfg.mode {
         Mode::Closed { concurrency } => concurrency,
@@ -447,8 +857,41 @@ pub async fn run(
     if agents.is_empty() {
         bail!("no agents configured");
     }
-    agents.sort_unstable();
-    agents.dedup();
+    if tokens.is_empty() {
+        bail!("--agents requires --agent-token or LAT_AGENT_TOKEN");
+    }
+    if fingerprints.is_empty() {
+        bail!("--agents requires --agent-fingerprint");
+    }
+    if tokens.len() != 1 && tokens.len() != agents.len() {
+        bail!(
+            "give one --agent-token value or exactly one per agent ({} agents, {} tokens)",
+            agents.len(),
+            tokens.len()
+        );
+    }
+    if fingerprints.len() != 1 && fingerprints.len() != agents.len() {
+        bail!(
+            "give one --agent-fingerprint value or exactly one per agent ({} agents, {} fingerprints)",
+            agents.len(),
+            fingerprints.len()
+        );
+    }
+    let token_for = |index: usize| -> &str {
+        tokens
+            .get(index)
+            .or_else(|| tokens.first())
+            .map(String::as_str)
+            .unwrap_or_default()
+    };
+    let fingerprint_for = |index: usize| -> &str {
+        fingerprints
+            .get(index)
+            .or_else(|| fingerprints.first())
+            .map(String::as_str)
+            .unwrap_or_default()
+    };
+
     let target = cfg.uri.to_string();
     let method = Some(cfg.method.to_string());
     let headers: Vec<String> = cfg
@@ -492,13 +935,15 @@ pub async fn run(
     let splits = split_concurrency(concurrency, agents.len());
     let started = Instant::now();
     let mut tasks = Vec::with_capacity(agents.len());
-    for (addr, share) in agents
+    for (index, (addresses, share)) in agents
         .into_iter()
         .zip(splits)
         .filter(|(_, share)| *share > 0)
+        .enumerate()
     {
-        let job = Job {
-            token: token.clone(),
+        let token = token_for(index).to_owned();
+        let fingerprint = fingerprint_for(index).to_owned();
+        let mut job = Job {
             target: target.clone(),
             concurrency: share,
             duration_secs: cfg.duration.as_secs().max(1),
@@ -515,44 +960,99 @@ pub async fn run(
             http2,
             no_http2: false,
             transport: None,
+            timestamp: unix_now(),
+            nonce: {
+                let mut bytes = [0u8; 16];
+                rand::rng().fill_bytes(&mut bytes);
+                hex(&bytes)
+            },
+            signature: String::new(),
         };
+        job.sign(&token);
         let wait = Duration::from_secs(job.duration_secs).saturating_add(HANDSHAKE_TIMEOUT);
         tasks.push(tokio::spawn(async move {
-            let mut stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(addr))
-                .await
-                .context("connecting to the agent timed out")?
-                .with_context(|| format!("cannot connect to the agent at {addr}"))?;
+            let expected = parse_fingerprint(&fingerprint)?;
+            let mut last_error = None;
+            let mut stream = None;
+            for addr in addresses {
+                match connect(addr, expected).await {
+                    Ok(connected) => {
+                        stream = Some(connected);
+                        break;
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            let mut stream = match stream {
+                Some(stream) => stream,
+                None => bail!(
+                    "no agent address was reachable{}",
+                    last_error
+                        .as_ref()
+                        .map(|error| format!(" (last error: {error:#})"))
+                        .unwrap_or_default()
+                ),
+            };
+            let auth_line = format!("AUTH {token}\n");
             let mut body = serde_json::to_vec(&job).context("cannot encode the job")?;
             body.push(b'\n');
-            stream
-                .write_all(&body)
-                .await
-                .with_context(|| format!("cannot send the job to {addr}"))?;
-            let (read, _write) = stream.into_split();
-            let reader = BufReader::new(read);
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+                stream.write_all(auth_line.as_bytes()).await?;
+                stream.write_all(&body).await?;
+                stream.flush().await?;
+                Ok::<(), std::io::Error>(())
+            })
+            .await
+            .context("sending the job to the agent timed out")?
+            .with_context(|| {
+                format!(
+                    "cannot send the job to the agent{}",
+                    last_error
+                        .map(|error| format!(" (last connect error: {error:#})"))
+                        .unwrap_or_default()
+                )
+            })?;
+            let (read, _write) = tokio::io::split(stream);
+            let mut reader = tokio::io::BufReader::new(read);
             let mut line = String::new();
-            tokio::time::timeout(wait, reader.take(MAX_LINE_BYTES).read_line(&mut line))
-                .await
-                .context("the agent report timed out")?
-                .with_context(|| format!("cannot read the report from {addr}"))?;
-            let report: Report = serde_json::from_str(line.trim())
-                .with_context(|| format!("invalid report from {addr}"))?;
-            report.into_stats().context("agent report")
+            tokio::time::timeout(
+                wait,
+                read_line_bounded(&mut reader, MAX_AGENT_REPORT_BYTES, &mut line),
+            )
+            .await
+            .context("the agent report timed out")??;
+            let report: Report =
+                serde_json::from_str(line.trim()).context("the agent report is not valid JSON")?;
+            Ok::<Report, anyhow::Error>(report)
         }));
     }
 
     let mut stats = WorkerStats::new();
     let mut failed = 0usize;
     let mut answered = 0usize;
+    let mut dropped = 0u64;
+    let mut elapsed_s = 0.0f64;
+    let mut timeline: Vec<Sample> = Vec::new();
+    let mut steps: Vec<StepSummary> = Vec::new();
     for task in tasks {
         match task.await.context("an agent task panicked")? {
-            Ok(agent) => {
-                stats.merge(agent);
-                answered += 1;
-            }
-            Err(err) => {
+            Ok(report) => match report.into_parts() {
+                Ok((agent, agent_dropped, agent_elapsed, agent_timeline, agent_steps)) => {
+                    stats.merge(agent);
+                    dropped = dropped.saturating_add(agent_dropped);
+                    elapsed_s = elapsed_s.max(agent_elapsed);
+                    merge_samples(&mut timeline, &agent_timeline);
+                    merge_steps(&mut steps, &agent_steps);
+                    answered += 1;
+                }
+                Err(error) => {
+                    failed += 1;
+                    eprintln!("lat: agent failed: {error:#}");
+                }
+            },
+            Err(error) => {
                 failed += 1;
-                eprintln!("lat: agent failed: {err:#}");
+                eprintln!("lat: agent failed: {error:#}");
             }
         }
     }
@@ -565,12 +1065,81 @@ pub async fn run(
             failed + answered
         );
     }
-    let elapsed = started.elapsed();
-    let summary = crate::metrics::summarize(stats, elapsed, 0);
+    let elapsed = if elapsed_s > 0.0 {
+        started.elapsed().min(Duration::from_secs_f64(elapsed_s))
+    } else {
+        started.elapsed()
+    };
+    let mut summary = crate::metrics::summarize(stats, elapsed, dropped);
+    summary.timeline = timeline;
+    summary.steps = steps;
+    summary.agents_failed = failed as u64;
     if let Some(tx) = &progress {
         let _ = tx.send(summary.clone());
     }
-    Ok(summary)
+    Ok(engine::RunData {
+        summary,
+        stats: WorkerStats::new(),
+        steps: Vec::new(),
+        timeline: Vec::new(),
+    })
+}
+
+fn merge_samples(into: &mut Vec<Sample>, extra: &[Sample]) {
+    for sample in extra {
+        if let Some(slot) = into
+            .iter_mut()
+            .find(|slot| (slot.second - sample.second).abs() < 1e-9)
+        {
+            let previous = slot.completed as f64;
+            let added = sample.completed as f64;
+            let total = previous + added;
+            if total > 0.0 {
+                slot.p50_ms = (slot.p50_ms * previous + sample.p50_ms * added) / total;
+                slot.p99_ms = (slot.p99_ms * previous + sample.p99_ms * added) / total;
+                slot.corrected_p50_ms =
+                    (slot.corrected_p50_ms * previous + sample.corrected_p50_ms * added) / total;
+                slot.corrected_p99_ms =
+                    (slot.corrected_p99_ms * previous + sample.corrected_p99_ms * added) / total;
+            }
+            slot.completed = slot.completed.saturating_add(sample.completed);
+            slot.rps += sample.rps;
+            slot.errors = slot.errors.saturating_add(sample.errors);
+        } else {
+            into.push(sample.clone());
+        }
+    }
+    into.sort_by(|left, right| left.second.total_cmp(&right.second));
+}
+
+fn merge_steps(into: &mut Vec<StepSummary>, extra: &[StepSummary]) {
+    for step in extra {
+        if let Some(slot) = into.iter_mut().find(|slot| slot.name == step.name) {
+            let previous = slot.completed as f64;
+            let added = step.completed as f64;
+            let total = previous + added;
+            if total > 0.0 {
+                slot.latency_ms.p50 =
+                    (slot.latency_ms.p50 * previous + step.latency_ms.p50 * added) / total;
+                slot.latency_ms.p99 =
+                    (slot.latency_ms.p99 * previous + step.latency_ms.p99 * added) / total;
+                slot.ttfb_ms.p50 = (slot.ttfb_ms.p50 * previous + step.ttfb_ms.p50 * added) / total;
+                slot.ttfb_ms.p99 = (slot.ttfb_ms.p99 * previous + step.ttfb_ms.p99 * added) / total;
+            }
+            slot.attempted = slot.attempted.saturating_add(step.attempted);
+            slot.completed = slot.completed.saturating_add(step.completed);
+            slot.errors = slot.errors.saturating_add(step.errors);
+            slot.http_errors = slot.http_errors.saturating_add(step.http_errors);
+            slot.ok = slot.ok.saturating_add(step.ok);
+            slot.checks_failed = slot.checks_failed.saturating_add(step.checks_failed);
+            slot.capture_errors = slot.capture_errors.saturating_add(step.capture_errors);
+            slot.bytes = slot.bytes.saturating_add(step.bytes);
+            slot.rps += step.rps;
+        } else {
+            into.push(step.clone());
+        }
+    }
+    into.sort_by(|left, right| left.name.cmp(&right.name));
 }
 
 #[cfg(test)]
@@ -606,9 +1175,91 @@ mod tests {
     }
 
     #[test]
-    fn compares_tokens_without_leaking_length() {
-        assert!(constant_time_eq("secret", "secret"));
-        assert!(!constant_time_eq("secret", "secre"));
-        assert!(!constant_time_eq("secret", "Secret"));
+    fn signs_and_verifies_a_job() {
+        let mut job = Job {
+            target: "http://127.0.0.1/".to_owned(),
+            concurrency: 2,
+            duration_secs: 1,
+            timeout_secs: 1,
+            unlimited: true,
+            method: Some("GET".to_owned()),
+            headers: Vec::new(),
+            body: None,
+            auth: None,
+            insecure: false,
+            ca_cert: None,
+            client_cert: None,
+            client_key: None,
+            http2: false,
+            no_http2: false,
+            transport: None,
+            timestamp: unix_now(),
+            nonce: "0123456789abcdef0123456789abcdef".to_owned(),
+            signature: String::new(),
+        };
+        job.sign("secret");
+        assert!(job.verify_signature("secret"));
+        assert!(!job.verify_signature("other"));
+        job.target = "http://127.0.0.1:2/".to_owned();
+        assert!(!job.verify_signature("secret"));
+    }
+
+    #[test]
+    fn replay_cache_rejects_the_same_nonce() {
+        let token = "secret";
+        let mut job = Job {
+            target: "http://127.0.0.1/".to_owned(),
+            concurrency: 1,
+            duration_secs: 1,
+            timeout_secs: 1,
+            unlimited: false,
+            method: None,
+            headers: Vec::new(),
+            body: None,
+            auth: None,
+            insecure: false,
+            ca_cert: None,
+            client_cert: None,
+            client_key: None,
+            http2: false,
+            no_http2: false,
+            transport: None,
+            timestamp: unix_now(),
+            nonce: "abcdef0123456789abcdef0123456789".to_owned(),
+            signature: String::new(),
+        };
+        job.sign(token);
+        let cache = Arc::new(Mutex::new(HashMap::new()));
+        authorize_job(&job, token, &cache).unwrap();
+        assert!(authorize_job(&job, token, &cache).is_err());
+    }
+
+    #[test]
+    fn rejects_a_stale_timestamp() {
+        let token = "secret";
+        let mut job = Job {
+            target: "http://127.0.0.1/".to_owned(),
+            concurrency: 1,
+            duration_secs: 1,
+            timeout_secs: 1,
+            unlimited: false,
+            method: None,
+            headers: Vec::new(),
+            body: None,
+            auth: None,
+            insecure: false,
+            ca_cert: None,
+            client_cert: None,
+            client_key: None,
+            http2: false,
+            no_http2: false,
+            transport: None,
+            timestamp: unix_now().saturating_sub(AGENT_REPLAY_WINDOW + 1),
+            nonce: "9876543210abcdef9876543210abcdef".to_owned(),
+            signature: String::new(),
+        };
+        job.sign(token);
+        let cache = Arc::new(Mutex::new(HashMap::new()));
+        assert!(authorize_job(&job, token, &cache).is_err());
     }
 }

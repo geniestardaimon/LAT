@@ -41,7 +41,9 @@ lat http://127.0.0.1:8099/ --rate 200 --slo p99=5ms -d 1m   # adaptive rate
 lat ws://127.0.0.1:8099/ws --ws -c 8 -d 30s            # WebSocket round trips
 lat http://127.0.0.1:8099/events --sse -c 4 -d 30s     # SSE event latency
 lat agent --bind 127.0.0.1:7878 --token secret         # start an agent
-lat http://127.0.0.1:8099/ -c 64 -d 30s --agents 127.0.0.1:7878 --agent-token secret
+lat agent --bind 127.0.0.1:7878 --token secret   # prints sha256:<fingerprint>
+lat http://127.0.0.1:8099/ -c 64 -d 30s --agents 127.0.0.1:7878 \
+  --agent-token secret --agent-fingerprint <fingerprint>
 ```
 
 `--transport raw` only supports `http://` targets in closed-loop runs; WS, SSE and distributed runs are

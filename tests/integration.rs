@@ -148,7 +148,8 @@ fn config(addr: SocketAddr, mode: Mode) -> Config {
         ws_message: "ping".to_owned(),
         sse: false,
         agents: Vec::new(),
-        agent_token: None,
+        agent_tokens: Vec::new(),
+        agent_fingerprints: Vec::new(),
     }
 }
 
@@ -300,8 +301,10 @@ async fn http2_prior_knowledge_works_against_h2c() {
     let addr = spawn_server().await;
     let mut cfg = config(addr, Mode::Closed { concurrency: 2 });
     cfg.http2_only = true;
-    cfg.duration = Duration::from_millis(300);
-    let deadline = Instant::now() + Duration::from_millis(300);
+    // h2c setup on the slower CI runners needs more than the 300 ms used by
+    // the HTTP/1 tests; the assertion is about completing requests, not speed.
+    cfg.duration = Duration::from_millis(1500);
+    let deadline = Instant::now() + Duration::from_millis(1500);
 
     let summary = engine::run(Arc::new(cfg), deadline, None).await.unwrap();
 
@@ -470,24 +473,43 @@ async fn ws_mode_round_trips_messages() {
 async fn distributed_run_merges_two_agents() {
     let addr = spawn_server().await;
     let token = "shared-secret";
+    let identity = lat::agent::identity(None, None).await.unwrap();
+    let fingerprint = identity.fingerprint.clone();
     let mut agents = Vec::new();
     for _ in 0..2 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        agents.push(listener.local_addr().unwrap());
-        tokio::spawn(lat::agent::serve(listener, Some(token.to_owned()), false));
+        agents.push(vec![listener.local_addr().unwrap()]);
+        tokio::spawn(lat::agent::serve(
+            listener,
+            identity.clone(),
+            Some(token.to_owned()),
+            false,
+        ));
     }
 
     let mut base = config(addr, Mode::Closed { concurrency: 4 });
     base.duration = Duration::from_secs(1);
     base.agents = agents.clone();
-    base.agent_token = Some(token.to_owned());
+    base.agent_tokens = vec![token.to_owned()];
+    base.agent_fingerprints = vec![fingerprint.clone()];
 
-    let summary = lat::agent::run(Arc::new(base), agents, Some(token.to_owned()), None)
-        .await
-        .expect("distributed run");
+    let data = lat::agent::run(
+        Arc::new(base),
+        agents,
+        vec![token.to_owned()],
+        vec![fingerprint],
+        None,
+    )
+    .await
+    .expect("distributed run");
+    let summary = data.summary;
 
     assert!(summary.completed > 10, "completed={}", summary.completed);
     assert_eq!(summary.transport_errors, 0, "transport errors");
+    assert_eq!(
+        summary.ok, summary.completed,
+        "the ok count must survive the merge"
+    );
     assert_eq!(
         summary.status_codes.get("200").copied().unwrap_or(0),
         summary.completed

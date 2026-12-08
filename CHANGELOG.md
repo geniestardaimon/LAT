@@ -1,5 +1,74 @@
 # Changelog
 
+## 3.2.0 - 2026-12-09
+
+Closes the full 3.1.0 audit (174 findings, High/Medium/Low) and makes the
+distributed protocol safe to run outside a trusted LAN.
+
+Breaking changes:
+- `--agents` now requires `--agent-fingerprint` and speaks TLS only. Agents from
+  3.1 and earlier cannot connect to a 3.2 master.
+- `--prometheus` requires `--prometheus-token`; `/metrics` no longer answers
+  unauthenticated requests.
+- `--proxy`, `--unlimited` and `--assume-authorized` each require
+  `--acknowledge-risk`. `--rate-max` can no longer lift the default ceiling
+  without `--unlimited`.
+- A `--config` file cannot set proxy, headers, auth or TLS paths, and cannot
+  choose JSON/CSV/HTML output paths.
+
+Security:
+- Agent TLS identity is generated under the LAT data directory (or supplied
+  with `--tls-cert`/`--tls-key`) and pinned by SHA-256 fingerprint. Tokens are
+  sent before the job, bounded to 4 KiB / 5 s, compared in constant time, and
+  never included in the job body. Jobs carry a timestamp, nonce and
+  HMAC-SHA256 signature; stale and replayed jobs are rejected.
+- Raw/fast headers are parsed and validated instead of being written straight
+  into the request; CRLF injection and user Transfer-Encoding are rejected.
+- Targets are redacted in JSON reports, archives, profiles, banners and logs
+  (query, userinfo and secret-looking path segments).
+- Private, link-local and ULA targets now need the same confirmation as public
+  ones; only loopback is exempt.
+- State files are written atomically with owner-only permissions, refuse
+  symlinks, and legacy migration never follows a link.
+- HAR/OpenAPI imports strip credential headers and bodies by default
+  (`--keep-headers`, `--keep-body` opt in).
+- Release installers verify the build-provenance signer and exact asset names;
+  SHA256SUMS is attested before upload.
+- GitHub Actions are pinned to real 40-character commit SHAs, and a test keeps
+  every pin honest.
+
+Measurement and engine:
+- Interim 1xx responses are consumed before the final response; ambiguous
+  Content-Length/Transfer-Encoding framing is rejected, chunked wins, obs-text
+  headers are accepted, and unframed bodies use close-delimited framing.
+- Retries happen only for idempotent requests and clean idle closes; timeouts
+  and partial responses are counted, never retried.
+- Every request is bounded by the run window, including connect, TLS, body
+  drain and WebSocket/SSE reconnects.
+- Shard timelines merge by wall-clock second; histogram blobs are base64 on the
+  wire, empty payloads are errors, and per-step stats stay exact.
+- Reports gain `schema_version`, real `started_unix`, `capture_errors`,
+  `agents_failed`, richer compare rows and JUnit transport failures; HTML
+  marks truncated timelines; Prometheus exposes instantaneous rps and status
+  HELP/TYPE lines.
+- SLO control has a 2% deadband and a one-tick cooldown; a floor above the
+  current rate can no longer raise the rate while the SLO is violated.
+- Durations accept sub-millisecond units and up to seven days; profiles keep
+  sub-second durations by rounding up.
+
+CLI and TUI:
+- `lat init` is a real subcommand; `--help` and `--man` work even with a broken
+  config.
+- Interactive setup rejects flags it cannot apply instead of silently dropping
+  them, and its threshold failures now reach the exit code.
+- `--json -` writes only JSON to stdout; `--html -`/`--junit -` are rejected
+  with exit 64.
+- Semantic flag errors exit 64; config-relative paths resolve against the
+  config file; shard temp directories are removed on every exit path.
+- TUI profile deletion and duplicates ask for confirmation, list selection is
+  clamped, secret fields are masked, and engine chatter no longer corrupts the
+  dashboard.
+
 ## 3.1.0 - 2026-12-06
 
 - Server-sent events reconnect with exponential backoff (100 ms to 5 s), so a

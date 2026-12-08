@@ -33,7 +33,8 @@ the drift exceeds 5 %. Record the result in `bench/RESULTS.md`.
 
 ```bash
 lat agent --bind 0.0.0.0:7878 --token "$LAT_AGENT_TOKEN"
-lat http://target/ -c 200 -d 60s --agents 10.0.0.5:7878,10.0.0.6:7878 --agent-token "$LAT_AGENT_TOKEN"
+lat http://target/ -c 200 -d 60s --agents 10.0.0.5:7878,10.0.0.6:7878 \
+  --agent-token "$LAT_AGENT_TOKEN" --agent-fingerprint "$LAT_AGENT_FINGERPRINTS"
 ```
 
 Agents re-apply the same ceilings; the transport is plaintext TCP, so keep it on a trusted

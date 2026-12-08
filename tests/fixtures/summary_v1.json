@@ -100,5 +100,6 @@
         "stdev": 0.6
       }
     }
-  ]
+  ],
+  "agents_failed": 0
 }

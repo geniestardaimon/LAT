@@ -89,8 +89,10 @@ stripped from profiles and archives. The manifest hashes header names only.
 - Redirects are never followed; 3xx responses are counted as-is.
 - `--prometheus` binds loopback only and requires `--prometheus-token`; `/metrics` accepts
   only that bearer token.
-- Sharding is local and spawns the same binary. Distributed runs are opt-in, are limited to
-  one connection per agent job, and require a token (see `SECURITY.md`).
+- Sharding is local and spawns the same binary. Distributed runs are opt-in, use one TLS
+  connection per agent job, require a token and a pinned certificate fingerprint, and merge
+  dropped counts, timelines and per-step histograms. A failed agent makes the run exit 2 (see
+  `SECURITY.md`).
 
 ## Verification
 

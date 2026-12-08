@@ -230,6 +230,7 @@ impl FormData {
             ws_message: "ping".to_owned(),
             sse: false,
             agents: None,
+            agent_fingerprint: None,
             agent_token: None,
             command: None,
         })

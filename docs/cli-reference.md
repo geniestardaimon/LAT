@@ -69,10 +69,13 @@ Options:
           Consume a Server-Sent Events stream and measure event inter-arrival latency instead of request latency. Use an http:// or https:// target
 
       --agents <ADDR,...>
-          Spread the closed-loop run across remote agents: a comma-separated list of host:port addresses. Requires --agent-token
+          Spread the closed-loop run across remote agents: a comma-separated list of host:port addresses. Requires --agent-token and --agent-fingerprint
 
-      --agent-token <AGENT_TOKEN>
-          Shared token presented to every agent (or set LAT_AGENT_TOKEN)
+      --agent-fingerprint <HEX,...>
+          Agent TLS certificate fingerprints (sha256 hex), one per agent or a single value shared by all. The agent prints its fingerprint at startup
+
+      --agent-token <TOKEN,...>
+          Agent token(s): one shared token or one per agent, comma-separated (or set LAT_AGENT_TOKEN for a single agent)
 
   -d, --duration <DURATION>
           Test duration, e.g. 10s, 500ms, 1m
@@ -201,10 +204,12 @@ Serve distributed jobs for a master running `lat --agents`
 Usage: lat agent [OPTIONS]
 
 Options:
-      --bind <BIND>    Address to bind the agent to [default: 127.0.0.1:7878]
-      --token <TOKEN>  Shared token; required for every bind (or LAT_AGENT_TOKEN)
-      --allow-public   Allow jobs that target public addresses (refused by default)
-  -h, --help           Print help
+      --bind <BIND>      Address to bind the agent to [default: 127.0.0.1:7878]
+      --token <TOKEN>    Shared token; required for every bind (or LAT_AGENT_TOKEN)
+      --tls-cert <PATH>  TLS certificate PEM for the agent. Defaults to a generated certificate kept under the LAT data directory
+      --tls-key <PATH>   TLS private key PEM for the agent
+      --allow-public     Allow jobs that target public addresses (refused by default)
+  -h, --help             Print help
 ```
 
 ## lat compare --help

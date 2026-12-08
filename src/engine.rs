@@ -435,8 +435,11 @@ pub struct Config {
     pub ws: bool,
     pub ws_message: String,
     pub sse: bool,
-    pub agents: Vec<SocketAddr>,
-    pub agent_token: Option<String>,
+    /// One entry per --agents item; each entry holds every address the name
+    /// resolved to, so a failed first address does not leave the agent unused.
+    pub agents: Vec<Vec<SocketAddr>>,
+    pub agent_tokens: Vec<String>,
+    pub agent_fingerprints: Vec<String>,
 }
 
 impl Config {
@@ -550,11 +553,27 @@ impl Config {
             ws_message: cli.ws_message.clone(),
             sse: cli.sse,
             agents: parse_agents(cli.agents.as_deref())?,
-            agent_token: cli.agent_token.clone().or_else(|| {
-                std::env::var("LAT_AGENT_TOKEN")
-                    .ok()
-                    .filter(|token| !token.is_empty())
-            }),
+            agent_tokens: {
+                let mut tokens: Vec<String> = cli
+                    .agent_token
+                    .as_deref()
+                    .map(split_csv)
+                    .unwrap_or_default();
+                if tokens.is_empty() {
+                    if let Ok(token) = std::env::var("LAT_AGENT_TOKEN") {
+                        let token = token.trim().to_owned();
+                        if !token.is_empty() {
+                            tokens.push(token);
+                        }
+                    }
+                }
+                tokens
+            },
+            agent_fingerprints: cli
+                .agent_fingerprint
+                .as_deref()
+                .map(split_csv)
+                .unwrap_or_default(),
         })
     }
 
@@ -616,23 +635,28 @@ fn build_auth(cli: &Cli, headers: &[(String, String)]) -> Result<Option<String>>
     Ok(None)
 }
 
-fn parse_agents(raw: Option<&str>) -> Result<Vec<SocketAddr>> {
+fn split_csv(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn parse_agents(raw: Option<&str>) -> Result<Vec<Vec<SocketAddr>>> {
     let Some(raw) = raw else {
         return Ok(Vec::new());
     };
     let mut agents = Vec::new();
-    for entry in raw.split(',') {
-        let entry = entry.trim();
-        if entry.is_empty() {
-            continue;
-        }
-        let mut resolved = entry
+    for entry in split_csv(raw) {
+        let resolved: Vec<SocketAddr> = entry
             .to_socket_addrs()
-            .with_context(|| format!("cannot resolve agent '{entry}'"))?;
-        let addr = resolved
-            .next()
-            .with_context(|| format!("agent '{entry}' has no usable address"))?;
-        agents.push(addr);
+            .with_context(|| format!("cannot resolve agent '{entry}'"))?
+            .collect();
+        if resolved.is_empty() {
+            bail!("agent '{entry}' has no usable address");
+        }
+        agents.push(resolved);
     }
     Ok(agents)
 }
@@ -1434,15 +1458,9 @@ pub async fn run_data(
 ) -> Result<RunData> {
     if !cfg.agents.is_empty() {
         let agents = cfg.agents.clone();
-        let token = cfg.agent_token.clone();
-        return crate::agent::run(cfg, agents, token, progress)
-            .await
-            .map(|summary| RunData {
-                summary,
-                stats: WorkerStats::new(),
-                steps: Vec::new(),
-                timeline: Vec::new(),
-            });
+        let tokens = cfg.agent_tokens.clone();
+        let fingerprints = cfg.agent_fingerprints.clone();
+        return crate::agent::run(cfg, agents, tokens, fingerprints, progress).await;
     }
     if cfg.transport == crate::cli::Transport::Raw {
         return run_raw(cfg, deadline, progress).await;

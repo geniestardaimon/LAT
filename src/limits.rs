@@ -55,12 +55,22 @@ pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 pub const MAX_FRAME_BYTES: usize = 256 * 1024;
 /// One line of the agent protocol or of an SSE stream.
 pub const MAX_LINE_BYTES: u64 = 1024 * 1024;
+/// Authentication line accepted by an agent (token only).
+pub const MAX_AGENT_AUTH_BYTES: u64 = 4 * 1024;
+/// One agent job line.
+pub const MAX_AGENT_JOB_BYTES: u64 = 4 * 1024 * 1024;
+/// One agent report line (histograms can be large).
+pub const MAX_AGENT_REPORT_BYTES: u64 = 16 * 1024 * 1024;
 /// Accepted agent connections.
 pub const MAX_CONNECTIONS: usize = 16;
 /// Concurrent jobs an agent runs.
 pub const MAX_JOBS: usize = 4;
 /// Agent handshake window.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Pre-authentication window: a client must send its token within this.
+pub const AGENT_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Accepted clock skew and replay-cache window for agent jobs.
+pub const AGENT_REPLAY_WINDOW: u64 = 300;
 /// Simultaneous Prometheus scrape connections.
 pub const MAX_PROMETHEUS_CONNECTIONS: usize = 32;
 

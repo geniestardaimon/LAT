@@ -172,6 +172,8 @@ async fn run() -> Result<ExitCode> {
             lat::cli::Command::Agent {
                 bind,
                 token,
+                tls_cert,
+                tls_key,
                 allow_public,
             } => {
                 let token = token
@@ -188,8 +190,12 @@ async fn run() -> Result<ExitCode> {
                     .await
                     .with_context(|| format!("cannot bind the agent to {bind}"))?;
                 let local = listener.local_addr().unwrap_or(bind);
+                let identity = lat::agent::identity(tls_cert, tls_key)
+                    .await
+                    .context("cannot prepare the agent TLS identity")?;
                 println!("lat agent listening on {local}");
-                lat::agent::serve(listener, Some(token), allow_public).await?;
+                println!("lat agent fingerprint sha256:{}", identity.fingerprint);
+                lat::agent::serve(listener, identity, Some(token), allow_public).await?;
                 return Ok(ExitCode::SUCCESS);
             }
         }
@@ -376,6 +382,12 @@ async fn run() -> Result<ExitCode> {
     }
     if interrupted {
         Ok(ExitCode::from(130))
+    } else if summary.agents_failed > 0 {
+        eprintln!(
+            "lat: {} distributed agent(s) failed; results are incomplete",
+            summary.agents_failed
+        );
+        Ok(ExitCode::from(2))
     } else if breaches.is_empty() && step_breaches.is_empty() {
         Ok(ExitCode::SUCCESS)
     } else {

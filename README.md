@@ -9,8 +9,8 @@ distribution, and rigorous latency percentiles (p50, p90, p99, p99.9) built on H
 Previously published as LDoST and LAoST. Existing data in `%USERPROFILE%\.ldost` or
 `%USERPROFILE%\.laost` is migrated to `%USERPROFILE%\.lat` automatically on first run.
 
-It is not an attack tool. There is no distributed mode, no source-address spoofing, no
-amplification, and no evasion. Public targets must be confirmed interactively (or explicitly
+It is not an attack tool. There is no source-address spoofing, no amplification, and no
+evasion; distributed runs exist only for your own agents and are TLS-pinned. Public targets must be confirmed interactively (or explicitly
 authorized for automation), and every run is logged locally.
 
 ## Features
@@ -60,8 +60,8 @@ authorized for automation), and every run is logged locally.
 - Shell completions (`--completions bash|zsh|fish|powershell`) and a generated man page (`--man`)
 - Local multi-process sharding (`--shards N`) with exact merged percentiles: children export HDR
   histograms and the parent combines counters, steps and the timeline
-- Distributed runs (`lat agent` plus `--agents`/`--agent-token`): a master splits one closed-loop
-  HTTP test across token-authenticated agents and merges their HDR histograms
+- Distributed runs (`lat agent` plus `--agents`/`--agent-token`/`--agent-fingerprint`): a master
+  splits one closed-loop HTTP test across TLS-pinned agents and merges their HDR histograms
 - Streaming response handling: bodies are counted frame by frame, never buffered
 - Bench and soak harnesses (`scripts/bench.ps1`, `scripts/soak.ps1`, `scripts/soak.sh`) plus a
   bundled loopback server (`cargo run --release --example echo_server`)
@@ -247,27 +247,40 @@ report per-event or per-message throughput, bytes and errors in the usual output
 
 ## Distributed runs
 
-One master can drive several agents. Start an agent on every extra machine:
+One master can drive several agents. Start an agent on every extra machine; it prints its
+TLS certificate fingerprint at startup:
 
 ```bash
 lat agent --bind 0.0.0.0:7878 --token "$LAT_AGENT_TOKEN"
+# lat agent fingerprint sha256:0123...cdef
 ```
 
-Then point a run at them; the master splits `-c` across the agents and merges their latency
-histograms, so percentiles cover the whole fleet:
+Then point a run at them. The master splits `-c` across the agents, verifies each pinned
+fingerprint, and merges their counters, timelines and per-step histograms:
 
 ```bash
 lat https://api.example.com -c 128 --agents 10.0.0.5:7878,10.0.0.6:7878 \
-  --agent-token "$LAT_AGENT_TOKEN" -d 5m --junit results.xml
+  --agent-token "$LAT_AGENT_TOKEN" \
+  --agent-fingerprint 0123...cdef,4567...89ab \
+  -d 5m --junit results.xml
 ```
 
-- The wire protocol is newline-delimited JSON over TCP: one job, one report, one connection.
-  Agents never accept flags from the master, only target, concurrency, duration and timeout.
-- `--agent-token` (or `LAT_AGENT_TOKEN`) is required and compared in constant time; a
-  non-loopback bind without a token is refused.
+- The protocol is newline-delimited JSON over TLS. The master sends an `AUTH` line first,
+  then one signed job; the agent replies with one report over the same connection. The
+  token never travels inside the job body.
+- `--agent-token` (or `LAT_AGENT_TOKEN`) is required and compared in constant time. Give
+  one shared value or one comma-separated value per agent.
+- `--agent-fingerprint` is required: one 64-character SHA-256 hex value shared by all
+  agents, or one per agent. The agent prints it at startup.
+- Every job carries a timestamp, a random nonce and an HMAC-SHA256 signature; the agent
+  rejects stale jobs (±5 minutes) and replays. Authentication is capped at 4 KiB and five
+  seconds, before any job body is read.
+- Agent identities are generated under the LAT data directory (`agent-tls.pem`) or supplied
+  with `--tls-cert`/`--tls-key`. Use `--allow-public` to permit jobs against non-loopback
+  targets.
 - Distributed runs are closed-loop, HTTP(S) only, and reject `--rate`, `--scenario`, `--shards`,
-  `--slo`, `--prometheus`, `--transport raw`, `--ws` and `--sse`.
-- Plan for plaintext transport: run agents on a private network or tunnel them over SSH.
+  `--slo`, `--prometheus`, `--transport raw`, `--ws` and `--sse`. A failed agent makes the
+  run exit 2 instead of silently passing thresholds on missing traffic.
 
 ## Scenarios
 

@@ -229,7 +229,8 @@ mod tests {
             ws_message: "ping".to_owned(),
             sse: false,
             agents: Vec::new(),
-            agent_token: None,
+            agent_tokens: Vec::new(),
+            agent_fingerprints: Vec::new(),
         }
     }
 
