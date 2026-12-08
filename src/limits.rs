@@ -29,6 +29,8 @@ pub const MAX_SCENARIO_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_FEED_ROWS: usize = 100_000;
 /// Ramp stages accepted in a scenario.
 pub const MAX_RAMP_STAGES: usize = 1_000;
+/// Steps accepted in a scenario.
+pub const MAX_STEPS: usize = 1_000;
 /// Steps accepted from a HAR or OpenAPI document.
 pub const MAX_IMPORT_STEPS: usize = 1_000;
 /// Raw entries read from a document before deduplication.

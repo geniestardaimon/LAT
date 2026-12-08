@@ -1,7 +1,7 @@
 # LAT Measurement Contract v1
 
 Frozen at 1.0.0. Anything described here is a compatibility promise for the
-`2.x` and `3.x` lines. Additions are allowed in minor releases; removals or
+`3.x` line. Additions are allowed in minor releases; removals or
 meaning changes require a new major version.
 
 ## Scope

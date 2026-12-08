@@ -113,7 +113,7 @@ impl Plan {
         if file.steps.is_empty() {
             bail!("scenario needs at least one step");
         }
-        if file.steps.len() > crate::limits::MAX_RAMP_STAGES {
+        if file.steps.len() > crate::limits::MAX_STEPS {
             bail!("scenario has too many steps (limit 1000)");
         }
         let mut base = target.url.clone();
@@ -134,10 +134,12 @@ impl Plan {
                 .with_context(|| format!("step {} has an invalid method", index + 1))?;
             let uri = resolve_uri(&base, &step.path)
                 .with_context(|| format!("step {} has an invalid path", index + 1))?;
-            let name = step
-                .name
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| format!("step-{}", index + 1));
+            let name = crate::report::sanitize(
+                &step
+                    .name
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| format!("step-{}", index + 1)),
+            );
             let expect = match step.expect {
                 Some(expect) if !expect.is_empty() => Some(
                     expect

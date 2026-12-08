@@ -122,14 +122,16 @@ fn throughput_label(mib_per_second: f64) -> String {
 }
 
 /// Strip control characters (C0, DEL, C1) from text that is printed to a
-/// terminal or written into a log line. Tabs and newlines are kept.
+/// terminal or written into a log line. Newlines and tabs are stripped too:
+/// one scenario name must never be able to forge a second log record or
+/// overwrite the terminal line.
 pub fn sanitize(raw: &str) -> String {
     raw.chars().filter(|ch| !is_control(*ch)).collect()
 }
 
 fn is_control(ch: char) -> bool {
     let code = ch as u32;
-    (code < 0x20 && ch != '\t' && ch != '\n') || (0x7f..=0x9f).contains(&code)
+    code < 0x20 || (0x7f..=0x9f).contains(&code)
 }
 
 /// Strip the query string, fragment and userinfo from a URL before logging it.
@@ -911,6 +913,14 @@ mod tests {
         format!(
             r#"{{"tool":"lat","version":"3.1.0","summary":{{"attempted":10,"completed":10,"rps":{rps},"server_errors":0,"checks_failed":0,"transport_errors":0,"http_errors":0,"latency_ms":{{"p50":1.0,"p90":1.5,"p99":{p99},"p99_9":3.0}}}}}}"#
         )
+    }
+
+    #[test]
+    fn sanitize_strips_line_breaks_and_tabs() {
+        assert_eq!(
+            sanitize("step\nfake 2026 end\ttarget=x\r"),
+            "stepfake 2026 endtarget=x"
+        );
     }
 
     #[test]

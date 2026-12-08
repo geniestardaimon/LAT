@@ -20,6 +20,11 @@ exit codes or on-disk schemas waits for a major version.
 
 ## Shipped
 
+- 3.1.0: reconnect backoff for SSE, Ctrl-C partial summaries on every transport, agent job-slot
+  timeout.
+- 3.0.0: one `--transport hyper|raw|fast` switch, native TLS roots, stricter guards.
+- 2.5.1: measurement-contract 1.1, bounded readers, archive redaction.
+- 2.1.0: scenario data feeds, adaptive SLO controller, HTML/JUnit reports.
 - 2.0.1: distributed agents (`lat agent`, `--agents`) with token authentication and merged HDR
   histograms.
 - 2.0.0: WebSocket (`--ws`) and Server-Sent Events (`--sse`) load modes.
