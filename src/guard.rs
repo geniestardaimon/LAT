@@ -278,6 +278,15 @@ pub fn enforce_caps(cli: &Cli) -> Result<()> {
                 bail!("--rate-max must be greater than --rate-min");
             }
         }
+        if !cli.unlimited {
+            if let Some(max) = cli.rate_max {
+                if max > MAX_RATE as f64 {
+                    bail!(
+                        "--rate-max {max}/s exceeds the default ceiling of {MAX_RATE}/s; rerun with --unlimited to lift it"
+                    );
+                }
+            }
+        }
     }
     if cli.agents.is_some() {
         if cli.agent_token.is_none()
@@ -579,6 +588,22 @@ mod tests {
         assert!(enforce_caps(&cli).is_err());
         cli.transport = crate::cli::Transport::Hyper;
         assert!(enforce_caps(&cli).is_ok());
+    }
+
+    #[test]
+    fn slo_cannot_lift_the_rate_ceiling() {
+        let cli = Cli::try_parse_from([
+            "lat",
+            "http://127.0.0.1/",
+            "-r",
+            "1000",
+            "--slo",
+            "p99=100ms",
+            "--rate-max",
+            "5000",
+        ])
+        .unwrap();
+        assert!(enforce_caps(&cli).is_err());
     }
 
     #[test]

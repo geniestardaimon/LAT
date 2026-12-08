@@ -57,18 +57,7 @@ pub fn build(cfg: &Config) -> Result<Endpoint> {
     request.extend_from_slice(b"Accept: */*\r\n");
     write!(request, "User-Agent: lat/{}\r\n", env!("CARGO_PKG_VERSION"))?;
     request.extend_from_slice(b"Connection: keep-alive\r\n");
-    for (name, value) in &cfg.headers {
-        if name.eq_ignore_ascii_case("host")
-            || name.eq_ignore_ascii_case("connection")
-            || name.eq_ignore_ascii_case("content-length")
-        {
-            continue;
-        }
-        write!(request, "{name}: {value}\r\n")?;
-    }
-    if let Some(auth) = &cfg.auth {
-        write!(request, "Authorization: {auth}\r\n")?;
-    }
+    append_headers(&mut request, &cfg.headers, cfg.auth.as_deref())?;
     if !cfg.body.is_empty() {
         write!(request, "Content-Length: {}\r\n", cfg.body.len())?;
     }
@@ -80,6 +69,43 @@ pub fn build(cfg: &Config) -> Result<Endpoint> {
         request,
         head_only: cfg.method.as_str().eq_ignore_ascii_case("HEAD"),
     })
+}
+
+/// Write caller-supplied headers into the raw request buffer.
+///
+/// The hyper path parses every header through `HeaderName`/`HeaderValue`; the
+/// hand-written transport must do the same or a value such as `a\r\nX: b`
+/// injects a second header into the stream.
+fn append_headers(
+    request: &mut Vec<u8>,
+    headers: &[(String, String)],
+    auth: Option<&str>,
+) -> Result<()> {
+    for (name, value) in headers {
+        let lowercase = name.to_ascii_lowercase();
+        if lowercase == "transfer-encoding" {
+            bail!("the raw transport does not support a user-supplied Transfer-Encoding header");
+        }
+        if matches!(lowercase.as_str(), "host" | "connection" | "content-length") {
+            continue;
+        }
+        let parsed_name = hyper::header::HeaderName::from_bytes(name.as_bytes())
+            .context("invalid header name in the raw transport")?;
+        let parsed_value = hyper::header::HeaderValue::from_str(value)
+            .with_context(|| format!("invalid header value for '{parsed_name}'"))?;
+        request.extend_from_slice(parsed_name.as_str().as_bytes());
+        request.extend_from_slice(b": ");
+        request.extend_from_slice(parsed_value.as_bytes());
+        request.extend_from_slice(b"\r\n");
+    }
+    if let Some(auth) = auth {
+        let parsed = hyper::header::HeaderValue::from_str(auth)
+            .context("invalid authorization header for the raw transport")?;
+        request.extend_from_slice(b"Authorization: ");
+        request.extend_from_slice(parsed.as_bytes());
+        request.extend_from_slice(b"\r\n");
+    }
+    Ok(())
 }
 
 pub async fn worker(
@@ -468,6 +494,30 @@ pub async fn worker_fast(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_header_injection() {
+        let headers = vec![("X-Test".to_owned(), "a\r\nSmuggled: b".to_owned())];
+        let mut request = Vec::new();
+        assert!(append_headers(&mut request, &headers, None).is_err());
+        assert!(request.is_empty());
+    }
+
+    #[test]
+    fn refuses_user_transfer_encoding() {
+        let headers = vec![("Transfer-Encoding".to_owned(), "chunked".to_owned())];
+        assert!(append_headers(&mut Vec::new(), &headers, None).is_err());
+    }
+
+    #[test]
+    fn writes_valid_headers_and_authorization() {
+        let headers = vec![("X-Test".to_owned(), "ok".to_owned())];
+        let mut request = Vec::new();
+        append_headers(&mut request, &headers, Some("Bearer t")).unwrap();
+        let text = String::from_utf8(request).unwrap();
+        assert!(text.contains("x-test: ok\r\n"));
+        assert!(text.contains("Authorization: Bearer t\r\n"));
+    }
 
     #[test]
     fn parses_a_content_length_response() {

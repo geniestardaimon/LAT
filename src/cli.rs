@@ -294,6 +294,9 @@ pub enum ImportSource {
         /// Keep credential-bearing headers (Authorization, Cookie, API keys).
         #[arg(long)]
         keep_headers: bool,
+        /// Keep recorded request bodies (they may contain passwords or tokens).
+        #[arg(long)]
+        keep_body: bool,
     },
     /// Import an OpenAPI 3 document.
     Openapi {
@@ -302,5 +305,8 @@ pub enum ImportSource {
         /// Write the scenario here instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Keep example request bodies (they may contain passwords or tokens).
+        #[arg(long)]
+        keep_body: bool,
     },
 }

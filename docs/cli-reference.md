@@ -252,6 +252,7 @@ Options:
       --out <OUT>     Write the scenario here instead of stdout
       --with-checks   Turn recorded response statuses into expect blocks
       --keep-headers  Keep credential-bearing headers (Authorization, Cookie, API keys)
+      --keep-body     Keep recorded request bodies (they may contain passwords or tokens)
   -h, --help          Print help
 ```
 
@@ -267,6 +268,7 @@ Arguments:
 
 Options:
       --out <OUT>  Write the scenario here instead of stdout
+      --keep-body  Keep example request bodies (they may contain passwords or tokens)
   -h, --help       Print help
 ```
 

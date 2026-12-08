@@ -99,15 +99,25 @@ async fn run() -> Result<ExitCode> {
                         out,
                         with_checks,
                         keep_headers,
+                        keep_body,
                     } => {
                         let options = import::Options {
                             with_checks,
                             keep_headers,
+                            keep_body,
                         };
                         (file, out, options, "har")
                     }
-                    lat::cli::ImportSource::Openapi { file, out } => {
-                        (file, out, import::Options::default(), "openapi")
+                    lat::cli::ImportSource::Openapi {
+                        file,
+                        out,
+                        keep_body,
+                    } => {
+                        let options = import::Options {
+                            keep_body,
+                            ..Default::default()
+                        };
+                        (file, out, options, "openapi")
                     }
                 };
                 let bytes = import::read_document(&file)?;

@@ -75,3 +75,33 @@ fn exits_one_on_a_missing_scenario() {
 fn exits_sixty_four_on_an_unknown_flag() {
     assert_eq!(lat(&["--definitely-not-a-flag"]), 64);
 }
+
+#[test]
+fn json_report_redacts_the_target_query() {
+    let target = format!("{}?token=SUPERSECRET", serve());
+    let dir = std::env::temp_dir().join(format!("lat-json-redact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let report = dir.join("report.json");
+    let code = lat(&[
+        &target,
+        "-c",
+        "1",
+        "-d",
+        "1s",
+        "--no-tui",
+        "--unlimited",
+        "--json",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0);
+    let body = std::fs::read_to_string(&report).unwrap();
+    assert!(
+        !body.contains("SUPERSECRET"),
+        "the JSON report leaked the query-string secret"
+    );
+    assert!(
+        body.contains("redacted"),
+        "the report has no redaction marker"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli::Cli;
 use crate::metrics::Summary;
 
-const SENSITIVE_HEADERS: [&str; 12] = [
+pub(crate) const SENSITIVE_HEADERS: &[&str] = &[
     "authorization",
     "cookie",
     "set-cookie",
@@ -22,6 +22,19 @@ const SENSITIVE_HEADERS: [&str; 12] = [
     "x-xsrf-token",
     "x-session-token",
 ];
+
+/// True when a header name is known to carry credentials. The explicit list is
+/// extended with patterns so a new `*-token` or `*-key` header is covered too.
+pub(crate) fn is_sensitive_header(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    SENSITIVE_HEADERS.contains(&name.as_str())
+        || name.contains("token")
+        || name.contains("secret")
+        || name.contains("password")
+        || name.contains("apikey")
+        || name == "key"
+        || name.ends_with("-key")
+}
 /// Newest archives kept on disk; older ones are pruned when a run is archived.
 use crate::limits::MAX_ARCHIVES;
 
@@ -232,14 +245,20 @@ impl FormData {
         } else {
             String::new()
         };
+        // The target may carry a query-string API key; archives and profiles
+        // must not keep it even though the run itself needs the raw URL.
+        let target = crate::report::redact_url(&self.target);
+        let removed_target = target != self.target;
         let removed = removed_headers
             || removed_body
+            || removed_target
             || !self.bearer.is_empty()
             || !self.basic.is_empty()
             || proxy_has_userinfo(&self.proxy);
         let proxy = strip_proxy_userinfo(&self.proxy);
         (
             Self {
+                target,
                 headers,
                 proxy,
                 body,
@@ -438,13 +457,8 @@ pub fn strip_sensitive_headers(raw: &str) -> (String, bool) {
     let kept: Vec<String> = split_header_lines(raw)
         .into_iter()
         .filter(|header| {
-            let name = header
-                .split(':')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
-            if SENSITIVE_HEADERS.contains(&name.as_str()) {
+            let name = header.split(':').next().unwrap_or_default().trim();
+            if is_sensitive_header(name) {
                 removed = true;
                 false
             } else {
@@ -801,6 +815,19 @@ mod config_tests {
         assert!(safe.bearer.is_empty());
         assert_eq!(safe.proxy, "http://127.0.0.1:8080");
         assert!(!safe.headers.contains("Authorization"));
+    }
+
+    #[test]
+    fn storage_safe_redacts_the_target_query() {
+        let data = FormData {
+            target: "https://api.test/x?token=secret#frag".to_owned(),
+            ..FormData::default()
+        };
+        let (safe, removed) = data.storage_safe();
+        assert!(removed);
+        assert!(!safe.target.contains("token"));
+        assert!(!safe.target.contains("secret"));
+        assert!(!safe.target.contains("frag"));
     }
 
     #[test]

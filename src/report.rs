@@ -224,10 +224,13 @@ pub fn manifest(target: &Target, cfg: &Config) -> Manifest {
 pub fn write_json(path: &str, target: &Target, cfg: &Config, summary: &Summary) -> Result<()> {
     let mode = cfg.mode_label();
     let manifest = manifest(target, cfg);
+    // The top-level target is as public as the manifest; query strings and
+    // fragments can carry API keys, so both use the same redaction.
+    let public_target = redact_url(target.url.as_str());
     let report = JsonReport {
         tool: "lat",
         version: env!("CARGO_PKG_VERSION"),
-        target: target.url.as_str(),
+        target: &public_target,
         mode: &mode,
         started_unix: manifest.started_unix,
         manifest,

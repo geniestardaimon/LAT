@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::form::is_sensitive_header;
 use crate::paths;
 
 /// Maximum size of an imported document.
@@ -15,15 +16,6 @@ use crate::limits::MAX_IMPORT_ENTRIES;
 /// Maximum number of steps a single import may produce.
 use crate::limits::MAX_IMPORT_STEPS;
 
-/// Headers never copied out of an imported document unless explicitly kept.
-const SECRET_HEADERS: &[&str] = &[
-    "authorization",
-    "cookie",
-    "proxy-authorization",
-    "x-api-key",
-    "x-auth-token",
-];
-
 /// Options shared by both importers.
 #[derive(Debug, Default, Clone)]
 pub struct Options {
@@ -31,6 +23,9 @@ pub struct Options {
     pub with_checks: bool,
     /// Keep credential-bearing headers (Authorization, Cookie, API keys).
     pub keep_headers: bool,
+    /// Keep recorded request bodies; off by default because they often carry
+    /// passwords and API tokens.
+    pub keep_body: bool,
 }
 
 struct Step {
@@ -60,8 +55,10 @@ impl Step {
         if !self.headers.is_empty() {
             object.insert("headers".into(), json!(self.headers));
         }
-        if let Some(body) = &self.body {
-            object.insert("body".into(), json!(body));
+        if options.keep_body {
+            if let Some(body) = &self.body {
+                object.insert("body".into(), json!(body));
+            }
         }
         object.insert("weight".into(), json!(self.weight));
         if options.with_checks {
@@ -108,7 +105,7 @@ fn header_allowed(name: &str, options: &Options) -> bool {
     ) {
         return false;
     }
-    if !options.keep_headers && SECRET_HEADERS.contains(&lower.as_str()) {
+    if !options.keep_headers && is_sensitive_header(&lower) {
         return false;
     }
     true
@@ -320,7 +317,10 @@ mod tests {
         assert_eq!(steps[0]["path"], "/items?page=1");
         assert_eq!(steps[0]["weight"], 2);
         assert!(steps[0]["headers"].get("Authorization").is_none());
-        assert_eq!(steps[1]["body"], "{\"a\":1}");
+        assert!(
+            steps[1].get("body").is_none(),
+            "request bodies must be stripped unless --keep-body"
+        );
     }
 
     #[test]
@@ -328,11 +328,13 @@ mod tests {
         let options = Options {
             with_checks: true,
             keep_headers: true,
+            keep_body: true,
         };
         let scenario = from_har(HAR.as_bytes(), &options).unwrap();
         let document: Value = serde_json::from_str(&scenario).unwrap();
         assert_eq!(document["steps"][0]["expect"]["status"][0], 200);
         assert_eq!(document["steps"][0]["headers"]["Authorization"], "Bearer t");
+        assert_eq!(document["steps"][1]["body"], "{\"a\":1}");
     }
 
     #[test]

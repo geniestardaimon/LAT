@@ -20,8 +20,11 @@ the output of `lat --version`. Do not open a public issue for a vulnerability.
   so classification is delegated to the proxy; the pinning guarantee does not apply there.
 - Redirects are never followed, scenarios are same-origin data files, and scenario input is
   capped at 16 MiB and 1,000 steps.
-- `Authorization`, `Cookie`, `Set-Cookie` and `X-Api-Key` headers are stripped from profiles and
-  run archives. `runs.log` never stores tokens, headers or bodies.
+- Credential-bearing headers (including `Authorization`, `Cookie`, `Set-Cookie`, and any name
+  containing token/secret/password or ending in `-key`) are stripped from profiles and run
+  archives; the archived target URL also drops its query string, fragment and userinfo.
+  `runs.log` never stores tokens, headers or bodies. HAR/OpenAPI imports strip those headers
+  and request bodies unless `--keep-headers`/`--keep-body` is passed.
 - `--prometheus` binds loopback addresses only. `--insecure` prints a warning.
 - Distributed runs (`lat agent`) are opt-in and single-operator: an agent always requires a
   non-empty token, compares it in constant time, refuses public targets unless started with

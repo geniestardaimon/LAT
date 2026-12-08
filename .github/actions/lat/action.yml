@@ -17,10 +17,14 @@ inputs:
     description: Optional scenario JSON path.
     required: false
     default: ""
-  args:
-    description: Extra CLI arguments.
+  fail-on:
+    description: Threshold passed to --fail-on, e.g. p99=500ms. Empty disables the gate.
     required: false
-    default: ""
+    default: "p99=500ms"
+  assume-authorized:
+    description: Explicitly confirm that the target is authorized. Required for public hosts.
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -39,14 +43,21 @@ runs:
         RATE: ${{ inputs.rate }}
         DURATION: ${{ inputs.duration }}
         SCENARIO: ${{ inputs.scenario }}
-        EXTRA: ${{ inputs.args }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        ASSUME_AUTHORIZED: ${{ inputs.assume-authorized }}
       run: |
         set -euo pipefail
-        args=(--no-tui --assume-authorized --json lat-report.json --html lat-report.html --junit lat-report.xml --fail-on p99=500ms)
+        args=(--no-tui --json lat-report.json --html lat-report.html --junit lat-report.xml)
         if [ -n "$SCENARIO" ]; then
           args+=(--scenario "$SCENARIO")
         fi
-        ./target/release/lat "$TARGET" --rate "$RATE" -d "$DURATION" "${args[@]}" $EXTRA
+        if [ -n "$FAIL_ON" ]; then
+          args+=(--fail-on "$FAIL_ON")
+        fi
+        if [ "$ASSUME_AUTHORIZED" = "true" ]; then
+          args+=(--assume-authorized)
+        fi
+        ./target/release/lat "$TARGET" --rate "$RATE" -d "$DURATION" "${args[@]}"
     - name: Upload evidence
       if: always()
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

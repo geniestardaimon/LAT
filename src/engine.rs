@@ -507,11 +507,19 @@ impl Config {
             transport: cli.transport,
             interrupt: None,
             poisson: cli.poisson && cli.rate.is_some(),
-            slo: cli
-                .slo
-                .as_deref()
-                .map(|spec| crate::slo::parse(spec, cli.rate_min, cli.rate_max))
-                .transpose()?,
+            slo: match cli.slo.as_deref() {
+                Some(spec) => {
+                    let mut slo = crate::slo::parse(spec, cli.rate_min, cli.rate_max)?;
+                    if !cli.unlimited {
+                        // The controller writes straight into the rate atomic;
+                        // clamp its upper bound so --slo cannot defeat the
+                        // 1,000 rps ceiling without --unlimited.
+                        slo.max = slo.max.min(crate::limits::MAX_RATE as f64);
+                    }
+                    Some(slo)
+                }
+                None => None,
+            },
             ws: cli.ws,
             ws_message: cli.ws_message.clone(),
             sse: cli.sse,

@@ -2,13 +2,12 @@
 //! across machines and merges their histograms.
 
 use std::collections::BTreeMap;
-use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use hdrhistogram::serialization::{Deserializer, Serializer, V2Serializer};
+use hdrhistogram::serialization::{Serializer, V2Serializer};
 use hdrhistogram::Histogram;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -144,12 +143,11 @@ fn encode_hist(hist: &Histogram<u64>) -> Result<String> {
 }
 
 fn decode_hist(encoded: &str) -> Result<Histogram<u64>> {
-    // The base64 payload is bounded by MAX_LINE_BYTES above; the declared
-    // serialized length is checked before the deserializer trusts it.
+    // The base64 payload is bounded by MAX_LINE_BYTES above. Decode through the
+    // sibling shard path so the declared serialized length and the 1 MiB cap
+    // are both enforced before the deserializer allocates.
     let bytes = base64_decode(encoded).context("invalid histogram encoding")?;
-    Deserializer::new()
-        .deserialize(&mut Cursor::new(bytes))
-        .context("cannot deserialize the latency histogram")
+    crate::shard::decode(&bytes).context("cannot deserialize the latency histogram")
 }
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -583,6 +581,15 @@ mod tests {
         let decoded = decode_hist(&encoded).unwrap();
         assert_eq!(decoded.len(), 5);
         assert_eq!(decoded.max(), 50);
+    }
+
+    #[test]
+    fn rejects_a_histogram_that_declares_more_than_it_carries() {
+        // Eight-byte prefix declaring a 4 GiB payload; the decoder must reject
+        // it before the deserializer allocates.
+        let bytes = [0u8, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF];
+        let encoded = base64_encode(&bytes);
+        assert!(decode_hist(&encoded).is_err());
     }
 
     #[test]
