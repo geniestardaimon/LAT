@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.2 - 2026-12-09
+
+- Per-step scenario statistics now share one compact accumulator per step
+  instead of keeping four histograms per step per worker, so memory no longer
+  grows with the worker count.
+
 ## 3.2.1 - 2026-12-09
 
 - Replaced `rustls-pemfile` with a small local PEM reader so the supply-chain
