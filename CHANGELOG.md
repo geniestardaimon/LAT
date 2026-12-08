@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.2.1 - 2026-12-09
+
+- Replaced `rustls-pemfile` with a small local PEM reader so the supply-chain
+  job no longer reports the unmaintained crate.
+- Added a regression test for loading agent certificates and PKCS#8 keys from
+  PEM without an external parser.
+
 ## 3.2.0 - 2026-12-09
 
 Closes the full 3.1.0 audit (174 findings, High/Medium/Low) and makes the

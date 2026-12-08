@@ -17,7 +17,10 @@ use hdrhistogram::serialization::{Serializer, V2Serializer};
 use hdrhistogram::Histogram;
 use rand::RngCore as _;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::pki_types::{
+    CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
+    ServerName, UnixTime,
+};
 use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -425,16 +428,65 @@ fn parse_identity(
     cert_bytes: &[u8],
     key_bytes: &[u8],
 ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
-    let mut cert_reader = std::io::Cursor::new(cert_bytes);
-    let certs: Vec<CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut cert_reader).collect::<Result<_, _>>()?;
+    let certs: Vec<CertificateDer<'static>> = pem_blocks(cert_bytes, &["CERTIFICATE"])?
+        .into_iter()
+        .map(|(_, der)| CertificateDer::from(der))
+        .collect();
     if certs.is_empty() {
         bail!("the agent certificate PEM contains no certificate");
     }
-    let mut key_reader = std::io::Cursor::new(key_bytes);
-    let key = rustls_pemfile::private_key(&mut key_reader)?
+    let keys = pem_blocks(
+        key_bytes,
+        &["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"],
+    )?;
+    let (label, der) = keys
+        .into_iter()
+        .next()
         .context("the agent key PEM contains no private key")?;
+    let key = match label.as_str() {
+        "PRIVATE KEY" => PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der)),
+        "RSA PRIVATE KEY" => PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(der)),
+        "EC PRIVATE KEY" => PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(der)),
+        _ => bail!("unsupported PEM key label {label}"),
+    };
     Ok((certs, key))
+}
+
+/// Minimal PEM reader: returns the decoded DER blocks whose label is in
+/// `wanted`. Keeping this local avoids an unmaintained PEM crate.
+fn pem_blocks(bytes: &[u8], wanted: &[&str]) -> Result<Vec<(String, Vec<u8>)>> {
+    let text = std::str::from_utf8(bytes).context("the PEM file is not UTF-8")?;
+    let mut out = Vec::new();
+    let mut label: Option<String> = None;
+    let mut body = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("-----BEGIN ") {
+            if label.is_some() {
+                bail!("the PEM file has a nested BEGIN block");
+            }
+            label = Some(rest.trim_end_matches('-').trim().to_owned());
+            body.clear();
+        } else if let Some(rest) = line.strip_prefix("-----END ") {
+            let end = rest.trim_end_matches('-').trim();
+            let current = label
+                .take()
+                .context("the PEM file has an END without BEGIN")?;
+            if current != end {
+                bail!("the PEM file closes {current} with END {end}");
+            }
+            if wanted.contains(&current.as_str()) {
+                out.push((current, base64_decode(&body).context("invalid PEM base64")?));
+            }
+            body.clear();
+        } else if label.is_some() {
+            body.push_str(line);
+        }
+    }
+    if label.is_some() {
+        bail!("the PEM file has an unterminated block");
+    }
+    Ok(out)
 }
 
 fn pem_block(label: &str, der: &[u8]) -> String {
@@ -682,7 +734,7 @@ fn authorize_job(job: &Job, token: &str, replay: &Arc<Mutex<HashMap<String, u64>
     let now = unix_now();
     if job.timestamp.abs_diff(now) > AGENT_REPLAY_WINDOW {
         bail!(
-            "the job timestamp is outside the ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±{}s window",
+            "the job timestamp is outside the ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±{}s window",
             AGENT_REPLAY_WINDOW
         );
     }
@@ -1145,6 +1197,15 @@ fn merge_steps(into: &mut Vec<StepSummary>, extra: &[StepSummary]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_pem_blocks_without_an_external_crate() {
+        let cert = pem_block("CERTIFICATE", &[0x30, 0x03, 1, 2, 3]);
+        let key = pem_block("PRIVATE KEY", &[0x30, 0x02, 4, 5]);
+        let (certs, key) = parse_identity(cert.as_bytes(), key.as_bytes()).unwrap();
+        assert_eq!(certs[0].as_ref(), &[0x30, 0x03, 1, 2, 3]);
+        assert!(matches!(key, PrivateKeyDer::Pkcs8(_)));
+    }
 
     #[test]
     fn round_trips_histograms() {
