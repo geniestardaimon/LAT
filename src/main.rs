@@ -191,7 +191,7 @@ async fn run() -> Result<ExitCode> {
     guard::authorize(&target, cli.assume_authorized)?;
 
     let mut cfg = engine::Config::from_cli(&cli, &target)?;
-    if cfg.transport.is_handwritten() {
+    if cfg.interruptible() {
         cfg.interrupt = Some(Arc::new(std::sync::atomic::AtomicBool::new(false)));
         let stop = cfg.interrupt.clone();
         tokio::spawn(async move {
@@ -241,7 +241,7 @@ async fn run() -> Result<ExitCode> {
         let engine_cfg = cfg.clone();
         let mut handle =
             tokio::spawn(async move { engine::run(engine_cfg, deadline, Some(tx)).await });
-        if cfg.transport.is_handwritten() {
+        if cfg.interruptible() {
             // The workers watch the flag and return their counters, so the
             // partial summary is real instead of an empty snapshot.
             let result = handle.await.context("the engine task panicked")??;

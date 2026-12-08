@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use bytes::Buf as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -29,6 +30,44 @@ pub struct Endpoint {
     pub addr: SocketAddr,
     pub request: Vec<u8>,
     head_only: bool,
+    /// Only idempotent methods may be retried after a clean idle close.
+    retryable: bool,
+}
+
+/// Marker for a keep-alive socket the peer closed before sending any byte of
+/// the response. This is the one case a retry is safe and invisible.
+#[derive(Debug)]
+struct IdleClose;
+
+impl std::fmt::Display for IdleClose {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the peer closed an idle keep-alive connection")
+    }
+}
+
+impl std::error::Error for IdleClose {}
+
+fn is_interim(head: &Head) -> bool {
+    (100..200).contains(&head.status) && head.status != 101
+}
+
+/// True when the peer closed a keep-alive socket before sending any response
+/// byte. A write to a closed socket surfaces as an I/O error, while a read on
+/// one surfaces as [`IdleClose`]; both are safe to retry for idempotent
+/// methods.
+fn is_idle_close(error: &anyhow::Error) -> bool {
+    if error.downcast_ref::<IdleClose>().is_some() {
+        return true;
+    }
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::UnexpectedEof
+        )
+    })
 }
 
 pub fn build(cfg: &Config) -> Result<Endpoint> {
@@ -64,10 +103,15 @@ pub fn build(cfg: &Config) -> Result<Endpoint> {
     request.extend_from_slice(b"\r\n");
     request.extend_from_slice(&cfg.body);
 
+    let method = cfg.method.as_str();
     Ok(Endpoint {
         addr,
         request,
-        head_only: cfg.method.as_str().eq_ignore_ascii_case("HEAD"),
+        head_only: method.eq_ignore_ascii_case("HEAD"),
+        retryable: matches!(
+            method,
+            "GET" | "HEAD" | "OPTIONS" | "TRACE" | "PUT" | "DELETE"
+        ),
     })
 }
 
@@ -126,14 +170,23 @@ pub async fn worker(
         if stream.is_none() {
             let mut connected = None;
             for attempt in 0..3u32 {
-                match tokio::time::timeout(timeout, TcpStream::connect(endpoint.addr)).await {
+                let attempt_budget = end.saturating_duration_since(Instant::now()).min(timeout);
+                if attempt_budget.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(attempt_budget, TcpStream::connect(endpoint.addr)).await
+                {
                     Ok(Ok(connection)) => {
                         connected = Some(connection);
                         break;
                     }
                     _ => {
                         if attempt < 2 {
-                            tokio::time::sleep(Duration::from_millis(1)).await;
+                            let pause = Duration::from_millis(1)
+                                .min(end.saturating_duration_since(Instant::now()));
+                            if !pause.is_zero() {
+                                tokio::time::sleep(pause).await;
+                            }
                         }
                     }
                 }
@@ -144,6 +197,9 @@ pub async fn worker(
                     stream = Some(connection);
                 }
                 None => {
+                    if Instant::now() >= end {
+                        break;
+                    }
                     stats.record_failure();
                     continue;
                 }
@@ -155,6 +211,7 @@ pub async fn worker(
             break;
         }
 
+        let end_bound = remaining < timeout;
         let connection = stream.as_mut().expect("the connection is open");
         let started = Instant::now();
         match tokio::time::timeout(
@@ -176,12 +233,24 @@ pub async fn worker(
                     stream = None;
                 }
             }
-            _ => {
+            Ok(Err(error)) => {
                 stream = None;
-                if reused {
-                    // The peer closed an idle keep-alive connection; retry once on a
-                    // fresh connection instead of counting a load error.
+                if reused && endpoint.retryable && is_idle_close(&error) {
+                    // The peer closed an idle keep-alive socket before any
+                    // response byte. Retrying an idempotent request is safe.
                     continue;
+                }
+                if Instant::now() >= end {
+                    break;
+                }
+                stats.record_failure();
+            }
+            Err(_) => {
+                stream = None;
+                if end_bound || Instant::now() >= end {
+                    // The run window closed the in-flight request; this is not
+                    // a transport failure.
+                    break;
                 }
                 stats.record_failure();
             }
@@ -216,6 +285,13 @@ async fn roundtrip(
         if parsed.is_none() {
             parsed = parse_head(buffer)?;
             if let Some(head) = &parsed {
+                if is_interim(head) {
+                    // 100 Continue / 103 Early Hints: consume the interim head
+                    // and keep parsing the real response in this roundtrip.
+                    buffer.advance(head.end);
+                    parsed = None;
+                    continue;
+                }
                 if head_only {
                     return Ok(Done {
                         status: head.status,
@@ -244,6 +320,9 @@ async fn roundtrip(
             .await
             .context("could not read the response")?;
         if read == 0 {
+            if parsed.is_none() && buffer.is_empty() {
+                return Err(anyhow::Error::new(IdleClose));
+            }
             if let Some(head) = &parsed {
                 if matches!(head.mode, BodyMode::UntilClose) {
                     return Ok(Done {
@@ -324,7 +403,7 @@ fn parse_head(buffer: &[u8]) -> Result<Option<Head>> {
             close = true;
         }
     }
-    if status == 204 || status == 304 || (100..200).contains(&status) {
+    if status == 204 || status == 304 || status == 101 {
         mode = BodyMode::Length(0);
     }
 
@@ -435,12 +514,20 @@ pub async fn worker_fast(
         }
         let reused = stream.is_some();
         if stream.is_none() {
-            match tokio::time::timeout(timeout, TcpStream::connect(endpoint.addr)).await {
+            let connect_budget = end.saturating_duration_since(Instant::now()).min(timeout);
+            if connect_budget.is_zero() {
+                break;
+            }
+            let end_bound = connect_budget < timeout;
+            match tokio::time::timeout(connect_budget, TcpStream::connect(endpoint.addr)).await {
                 Ok(Ok(connection)) => {
                     let _ = connection.set_nodelay(true);
                     stream = Some(connection);
                 }
                 _ => {
+                    if end_bound {
+                        break;
+                    }
                     stats.record_failure();
                     continue;
                 }
@@ -450,6 +537,7 @@ pub async fn worker_fast(
         if remaining.is_zero() {
             break;
         }
+        let end_bound = remaining < timeout;
         let connection = stream.as_mut().expect("the connection is open");
         let started = Instant::now();
         match tokio::time::timeout(
@@ -478,10 +566,20 @@ pub async fn worker_fast(
                     stream = None;
                 }
             }
-            _ => {
+            Ok(Err(error)) => {
                 stream = None;
-                if reused {
+                if reused && endpoint.retryable && is_idle_close(&error) {
                     continue;
+                }
+                if Instant::now() >= end {
+                    break;
+                }
+                stats.record_failure();
+            }
+            Err(_) => {
+                stream = None;
+                if end_bound || Instant::now() >= end {
+                    break;
                 }
                 stats.record_failure();
             }
@@ -557,6 +655,38 @@ mod tests {
         assert!(head.chunk_pos > head.end);
         assert!(body_complete(body, &mut head).unwrap().is_some());
         assert_eq!(head.chunk_total, 8);
+    }
+
+    #[test]
+    fn interim_heads_are_skipped_before_the_final_response() {
+        let mut buffer = bytes::BytesMut::from(
+            &b"HTTP/1.1 103 Early Hints\r\nLink: </x>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"[..],
+        );
+        let head = loop {
+            let head = parse_head(&buffer).unwrap().unwrap();
+            if is_interim(&head) {
+                buffer.advance(head.end);
+                continue;
+            }
+            break head;
+        };
+        assert_eq!(head.status, 200);
+        assert_eq!(&buffer[head.end..head.end + 2], b"hi");
+    }
+
+    #[test]
+    fn only_204_304_and_101_are_bodyless() {
+        assert!(is_interim(
+            &parse_head(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .unwrap()
+                .unwrap()
+        ));
+        let mode = |status: &str| {
+            let raw = format!("HTTP/1.1 {status}\r\n\r\n");
+            parse_head(raw.as_bytes()).unwrap().unwrap().mode
+        };
+        assert!(matches!(mode("204 No Content"), BodyMode::Length(0)));
+        assert!(matches!(mode("304 Not Modified"), BodyMode::Length(0)));
     }
 
     #[test]

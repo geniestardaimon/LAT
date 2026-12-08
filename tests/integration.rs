@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -491,4 +491,50 @@ async fn distributed_run_merges_two_agents() {
         summary.status_codes.get("200").copied().unwrap_or(0),
         summary.completed
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_returns_the_partial_ws_summary() {
+    let addr = spawn_server().await;
+    let mut cfg = config(addr, Mode::Closed { concurrency: 2 });
+    cfg.uri = format!("ws://{addr}/ws").parse().unwrap();
+    cfg.pinned = vec![addr];
+    cfg.ws = true;
+    cfg.ws_message = "ping".to_owned();
+    let flag = Arc::new(AtomicBool::new(false));
+    cfg.interrupt = Some(flag.clone());
+    let deadline = Instant::now() + Duration::from_millis(1_500);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        flag.store(true, Ordering::Relaxed);
+    });
+    let summary = engine::run(Arc::new(cfg), deadline, None).await.unwrap();
+    assert!(
+        summary.completed > 0,
+        "completed={} after the interrupt",
+        summary.completed
+    );
+    assert_eq!(summary.transport_errors, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_returns_the_partial_sse_summary() {
+    let addr = spawn_server().await;
+    let mut cfg = config(addr, Mode::Closed { concurrency: 2 });
+    cfg.uri = format!("http://{addr}/events").parse().unwrap();
+    cfg.sse = true;
+    let flag = Arc::new(AtomicBool::new(false));
+    cfg.interrupt = Some(flag.clone());
+    let deadline = Instant::now() + Duration::from_millis(1_500);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        flag.store(true, Ordering::Relaxed);
+    });
+    let summary = engine::run(Arc::new(cfg), deadline, None).await.unwrap();
+    assert!(
+        summary.completed > 0,
+        "completed={} after the interrupt",
+        summary.completed
+    );
+    assert_eq!(summary.transport_errors, 0);
 }

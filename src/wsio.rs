@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -113,17 +114,32 @@ pub async fn worker(
     payload: Arc<String>,
     timeout: Duration,
     end: Instant,
+    stop: Option<Arc<AtomicBool>>,
 ) -> WorkerStats {
     let mut stats = WorkerStats::new();
     let mut socket: Option<Socket> = None;
 
     while Instant::now() < end {
+        if stop
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            break;
+        }
         if socket.is_none() {
-            match tokio::time::timeout(timeout, connect(&target)).await {
+            let connect_budget = end.saturating_duration_since(Instant::now()).min(timeout);
+            if connect_budget.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(connect_budget, connect(&target)).await {
                 Ok(Ok(stream)) => socket = Some(stream),
                 _ => {
                     stats.record_failure();
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let pause = Duration::from_millis(20)
+                        .min(end.saturating_duration_since(Instant::now()));
+                    if !pause.is_zero() {
+                        tokio::time::sleep(pause).await;
+                    }
                     continue;
                 }
             }

@@ -631,6 +631,12 @@ pub fn render_path(template: &str, row: Option<&BTreeMap<String, String>>) -> St
 }
 
 pub fn validate_rendered(rendered: &str, base: &Url) -> Result<()> {
+    // Ordinary relative paths cannot change the origin. Only absolute URLs
+    // and network-path references need the full parse, which keeps Url::parse
+    // out of the per-request hot path.
+    if !rendered.contains("://") && !rendered.starts_with("//") {
+        return Ok(());
+    }
     let parsed =
         Url::parse(rendered).with_context(|| format!("invalid rendered URL '{rendered}'"))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {

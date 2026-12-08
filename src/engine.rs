@@ -5,7 +5,7 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
@@ -98,8 +98,9 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, Clone)]
 struct StoredCookie {
-    name: String,
-    value: String,
+    /// Ready-made `name=value` pair so the hot path clones an Arc instead of
+    /// formatting a new string while a lock is held.
+    pair: Arc<str>,
     domain: String,
     path: String,
     secure: bool,
@@ -107,7 +108,7 @@ struct StoredCookie {
 
 #[derive(Debug, Default)]
 pub struct CookieJar {
-    values: Mutex<BTreeMap<String, StoredCookie>>,
+    values: RwLock<BTreeMap<String, StoredCookie>>,
 }
 
 impl CookieJar {
@@ -117,9 +118,9 @@ impl CookieJar {
         let request_path = uri.path();
         let values = self
             .values
-            .lock()
+            .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut pairs = Vec::new();
+        let mut pairs: Vec<Arc<str>> = Vec::new();
         for cookie in values.values() {
             if cookie.secure && !secure {
                 continue;
@@ -130,8 +131,10 @@ impl CookieJar {
             if !path_matches(&cookie.path, request_path) {
                 continue;
             }
-            pairs.push(format!("{}={}", cookie.name, cookie.value));
+            pairs.push(cookie.pair.clone());
         }
+        drop(values);
+        let pairs: Vec<&str> = pairs.iter().map(|pair| &**pair).collect();
         (!pairs.is_empty()).then(|| pairs.join("; "))
     }
 
@@ -140,7 +143,7 @@ impl CookieJar {
         let request_path = uri.path().to_owned();
         let mut values = self
             .values
-            .lock()
+            .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for value in headers.get_all(SET_COOKIE) {
             let Ok(raw) = value.to_str() else {
@@ -201,8 +204,7 @@ impl CookieJar {
             values.insert(
                 key,
                 StoredCookie {
-                    name: name.to_owned(),
-                    value: value.to_owned(),
+                    pair: format!("{name}={value}").into(),
                     domain,
                     path,
                     secure,
@@ -424,6 +426,12 @@ pub struct Config {
 }
 
 impl Config {
+    /// True when a Ctrl-C can stop the workers without killing the task, so
+    /// their counters can still be summarized.
+    pub fn interruptible(&self) -> bool {
+        self.transport.is_handwritten() || self.ws || self.sse
+    }
+
     pub fn from_cli(cli: &Cli, target: &Target) -> Result<Self> {
         let uri: hyper::Uri = target
             .url
@@ -845,12 +853,11 @@ fn make_request(
         request.headers_mut().insert(AUTHORIZATION, auth.clone());
     }
     if let Some(jar) = &cfg.cookies {
-        let rendered = if step.is_some() {
-            uri.as_str()
+        let cookie_uri = if step.is_some() {
+            cookie_context(&cfg.uri, uri.as_str())
         } else {
-            &cfg.uri.to_string()
+            cfg.uri.clone()
         };
-        let cookie_uri = cookie_context(&cfg.uri, rendered);
         if let Some(cookie) = jar.request_header(&cookie_uri) {
             if let Ok(value) = HeaderValue::from_str(&cookie) {
                 request.headers_mut().insert(COOKIE, value);
@@ -874,7 +881,14 @@ enum Outcome {
         ttfb: Duration,
         bytes: u64,
     },
+    /// The run window ended while the request was in flight. This is not a
+    /// transport failure and must not count as one.
+    OutOfTime,
     Failure,
+}
+
+fn interval_errors(total: u64, previous: u64) -> u64 {
+    total.saturating_sub(previous)
 }
 
 async fn do_request(
@@ -883,32 +897,46 @@ async fn do_request(
     step: Option<&RequestTemplate>,
     row: Option<&BTreeMap<String, String>>,
     vars: &mut crate::capture::Vars,
+    end: Instant,
 ) -> Outcome {
     let started = Instant::now();
+    let remaining = end.saturating_duration_since(started);
+    if remaining.is_zero() {
+        return Outcome::OutOfTime;
+    }
+    let budget = cfg.timeout.min(remaining);
     let deadline = started
-        .checked_add(cfg.timeout)
+        .checked_add(budget)
         .unwrap_or_else(|| started + crate::guard::MAX_TIMEOUT);
     let request = match make_request(cfg, step, row, vars) {
         Ok(request) => request,
         Err(_) => return Outcome::Failure,
     };
-    let request_uri = cookie_context(&cfg.uri, &request.uri().to_string());
-    let response = tokio::time::timeout(cfg.timeout, client.request(request)).await;
+    let request_uri = cfg
+        .cookies
+        .as_ref()
+        .map(|_| cookie_context(&cfg.uri, &request.uri().to_string()));
+    let response = tokio::time::timeout(budget, client.request(request)).await;
 
     let response = match response {
         Ok(Ok(response)) => response,
+        _ if Instant::now() >= end => return Outcome::OutOfTime,
         _ => return Outcome::Failure,
     };
 
     let ttfb = started.elapsed();
     let status = response.status();
-    if let Some(jar) = &cfg.cookies {
-        jar.store(response.headers(), &request_uri);
+    if let (Some(jar), Some(uri)) = (&cfg.cookies, &request_uri) {
+        jar.store(response.headers(), uri);
     }
 
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return Outcome::Failure;
+        return if Instant::now() >= end {
+            Outcome::OutOfTime
+        } else {
+            Outcome::Failure
+        };
     }
     let expect = step.and_then(|step| step.expect.as_ref());
     let captures = step.map(|step| step.captures.as_slice()).unwrap_or(&[]);
@@ -962,6 +990,7 @@ async fn do_request(
                 bytes,
             }
         }
+        _ if Instant::now() >= end => Outcome::OutOfTime,
         _ => Outcome::Failure,
     }
 }
@@ -1007,7 +1036,7 @@ fn record(
     step: Option<usize>,
     measured: bool,
 ) {
-    if !measured {
+    if !measured || matches!(outcome, Outcome::OutOfTime) {
         return;
     }
     let mut state = state
@@ -1059,6 +1088,7 @@ fn record(
                 }
             }
         }
+        Outcome::OutOfTime => {}
         Outcome::Failure => {
             state.stats.record_failure();
             state.window.record_failure();
@@ -1160,9 +1190,7 @@ async fn sampler(
                     second,
                     completed: summary.completed,
                     rps: summary.completed.saturating_sub(previous_completed) as f64 / span,
-                    errors: summary
-                        .transport_errors
-                        .saturating_sub(previous_errors),
+                    errors: interval_errors(summary.transport_errors, previous_errors),
                     p50_ms: interval.p50,
                     p99_ms: interval.p99,
                     corrected_p50_ms: corrected.p50,
@@ -1203,7 +1231,7 @@ async fn sampler(
                         second,
                         completed: summary.completed,
                         rps: summary.completed.saturating_sub(previous_completed) as f64 / span,
-                        errors: summary.transport_errors,
+                        errors: interval_errors(summary.transport_errors, previous_errors),
                         p50_ms: interval.p50,
                         p99_ms: interval.p99,
                         corrected_p50_ms: corrected.p50,
@@ -1426,6 +1454,7 @@ pub async fn run_data(
                     rx.clone(),
                     stats.clone(),
                     measure_start,
+                    end,
                 )));
             }
             drop(rx);
@@ -1620,6 +1649,7 @@ async fn run_ws(
             payload.clone(),
             cfg.timeout,
             end,
+            cfg.interrupt.clone(),
         )));
     }
     finish_transport(started, progress.as_ref(), group, "ws").await
@@ -1646,16 +1676,32 @@ async fn run_sse(
     };
     let mut group = TaskGroup::new();
     for _ in 0..workers {
-        group.push(tokio::spawn(sse_worker(client.clone(), cfg.clone(), end)));
+        group.push(tokio::spawn(sse_worker(
+            client.clone(),
+            cfg.clone(),
+            end,
+            cfg.interrupt.clone(),
+        )));
     }
     finish_transport(started, progress.as_ref(), group, "sse").await
 }
 
-async fn sse_worker(client: HttpClient, cfg: Arc<Config>, end: Instant) -> WorkerStats {
+async fn sse_worker(
+    client: HttpClient,
+    cfg: Arc<Config>,
+    end: Instant,
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> WorkerStats {
     let mut stats = WorkerStats::new();
     let vars = crate::capture::Vars::new();
     let mut backoff = Duration::from_millis(100);
     'streams: while Instant::now() < end {
+        if stop
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            break;
+        }
         let mut request = match make_request(&cfg, None, None, &vars) {
             Ok(request) => request,
             Err(_) => {
@@ -1680,7 +1726,11 @@ async fn sse_worker(client: HttpClient, cfg: Arc<Config>, end: Instant) -> Worke
         let mut last = Instant::now();
         loop {
             let now = Instant::now();
-            if now >= end {
+            if now >= end
+                || stop
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            {
                 break 'streams;
             }
             let wait = end.saturating_duration_since(now);
@@ -1728,6 +1778,9 @@ async fn closed_worker(
             let elapsed = Instant::now().saturating_duration_since(measure_start);
             if index as u64 >= ramp.target_at(elapsed) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
+                // Leaving the parked state: scheduler delay starts now, not
+                // when the worker entered the park.
+                ready_at = Instant::now();
                 continue;
             }
         }
@@ -1743,7 +1796,7 @@ async fn closed_worker(
         }
         let request_started = Instant::now();
         let scheduler_delay = request_started.saturating_duration_since(ready_at);
-        let outcome = do_request(&client, &cfg, step, row, &mut vars).await;
+        let outcome = do_request(&client, &cfg, step, row, &mut vars, end).await;
         record(
             &stats,
             outcome,
@@ -1763,6 +1816,7 @@ async fn open_worker(
     rx: async_channel::Receiver<Instant>,
     stats: SharedStats,
     measure_start: Instant,
+    end: Instant,
 ) {
     let plan = cfg.plan.clone();
     let mut rng = 0x2545_F491_4F6C_DD1Du64;
@@ -1776,7 +1830,7 @@ async fn open_worker(
             _ => None,
         };
         let row = plan.as_ref().and_then(|plan| plan.row(data_index));
-        let outcome = do_request(&client, &cfg, step, row, &mut vars).await;
+        let outcome = do_request(&client, &cfg, step, row, &mut vars, end).await;
         record(
             &stats,
             outcome,
