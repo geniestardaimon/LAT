@@ -5,14 +5,21 @@ use hdrhistogram::Histogram;
 use serde::{Deserialize, Serialize};
 
 const SIGFIG: u8 = 3;
+// Steps share one accumulator each, but there can be a thousand of them, so
+// step histograms trade precision for a compact footprint.
+const STEP_SIGFIG: u8 = 2;
 
 /// Largest sample the histograms keep: 24 hours in microseconds. Creating the
 /// histograms with a fixed maximum keeps every worker at a few KiB instead of
 /// letting auto-resize grow them to hundreds of KiB for a long timeout.
-const MAX_SAMPLE_US: u64 = 86_400_000_000;
+const MAX_SAMPLE_US: u64 = 3_600_000_000;
 
 pub(crate) fn new_hist() -> Histogram<u64> {
     Histogram::new_with_max(MAX_SAMPLE_US, SIGFIG).expect("valid histogram configuration")
+}
+
+fn new_step_hist() -> Histogram<u64> {
+    Histogram::new_with_max(MAX_SAMPLE_US, STEP_SIGFIG).expect("valid histogram configuration")
 }
 
 #[derive(Clone)]
@@ -167,6 +174,76 @@ impl WorkerStats {
             let slot = self.status.entry(*code).or_insert(0);
             *slot = slot.saturating_add(*count);
         }
+    }
+}
+
+/// Per-step accumulator. A scenario step needs only latency and TTFB, so this
+/// carries two histograms instead of the four in [`WorkerStats`], and one
+/// instance is shared by every worker (instead of one per step per worker).
+#[derive(Clone)]
+pub struct StepStats {
+    pub attempted: u64,
+    pub completed: u64,
+    pub transport_errors: u64,
+    pub http_errors: u64,
+    pub ok: u64,
+    pub checks_failed: u64,
+    pub capture_errors: u64,
+    pub bytes: u64,
+    pub latency_us: Histogram<u64>,
+    pub ttfb_us: Histogram<u64>,
+}
+
+impl Default for StepStats {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StepStats {
+    pub fn new() -> Self {
+        Self {
+            attempted: 0,
+            completed: 0,
+            transport_errors: 0,
+            http_errors: 0,
+            ok: 0,
+            checks_failed: 0,
+            capture_errors: 0,
+            bytes: 0,
+            latency_us: new_step_hist(),
+            ttfb_us: new_step_hist(),
+        }
+    }
+
+    pub fn record_success(&mut self, status: u16, latency: Duration, ttfb: Duration, bytes: u64) {
+        self.attempted += 1;
+        self.completed += 1;
+        self.bytes += bytes;
+        if status >= 400 {
+            self.http_errors += 1;
+        }
+        if (200..400).contains(&status) {
+            self.ok += 1;
+        }
+        self.latency_us.record(to_micros(latency)).ok();
+        self.ttfb_us.record(to_micros(ttfb)).ok();
+    }
+
+    pub fn record_check_failure(
+        &mut self,
+        status: u16,
+        latency: Duration,
+        ttfb: Duration,
+        bytes: u64,
+    ) {
+        self.record_success(status, latency, ttfb, bytes);
+        self.checks_failed += 1;
+    }
+
+    pub fn record_failure(&mut self) {
+        self.attempted += 1;
+        self.transport_errors += 1;
     }
 }
 

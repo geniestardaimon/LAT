@@ -46,7 +46,7 @@ use url::Url;
 use crate::cli::Cli;
 use crate::guard::Target;
 use crate::metrics::{
-    summarize, Percentiles, Sample, StepSummary, Summary, WindowStats, WorkerStats,
+    summarize, Percentiles, Sample, StepStats, StepSummary, Summary, WindowStats, WorkerStats,
 };
 use crate::scenario::{self, Plan, RequestTemplate};
 use crate::shard::{encode as hist_encode, SampleBlob};
@@ -380,7 +380,6 @@ pub type HttpClient = Client<Transport, Full<Bytes>>;
 pub struct WorkerState {
     pub stats: WorkerStats,
     pub window: WindowStats,
-    pub steps: BTreeMap<usize, WorkerStats>,
 }
 
 impl WorkerState {
@@ -388,7 +387,6 @@ impl WorkerState {
         Self {
             stats: WorkerStats::new(),
             window: WindowStats::new(),
-            steps: BTreeMap::new(),
         }
     }
 }
@@ -1102,6 +1100,7 @@ fn record(
     outcome: Outcome,
     queue_delay: Duration,
     step: Option<usize>,
+    step_slots: &[Mutex<StepStats>],
     measured: bool,
 ) {
     if !measured || matches!(outcome, Outcome::OutOfTime) {
@@ -1150,19 +1149,14 @@ fn record(
                 state.stats.capture_errors = state.stats.capture_errors.saturating_add(1);
             }
             state.window.record_success(latency, corrected, queue_delay);
-            if let Some(index) = step {
-                let entry = state.steps.entry(index).or_default();
+            if let Some(entry) = step.and_then(|index| step_slots.get(index)) {
+                let mut entry = entry
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if failed_check {
-                    entry.record_check_failure(
-                        status,
-                        latency,
-                        ttfb,
-                        bytes,
-                        corrected,
-                        queue_delay,
-                    );
+                    entry.record_check_failure(status, latency, ttfb, bytes);
                 } else {
-                    entry.record_success(status, latency, ttfb, bytes, corrected, queue_delay);
+                    entry.record_success(status, latency, ttfb, bytes);
                     if failed_capture {
                         entry.capture_errors = entry.capture_errors.saturating_add(1);
                     }
@@ -1172,41 +1166,45 @@ fn record(
         Outcome::OutOfTime => {}
         Outcome::RequestError => {
             state.stats.checks_failed = state.stats.checks_failed.saturating_add(1);
-            if let Some(index) = step {
-                let entry = state.steps.entry(index).or_default();
-                entry.checks_failed = entry.checks_failed.saturating_add(1);
+            if let Some(entry) = step.and_then(|index| step_slots.get(index)) {
+                entry
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .checks_failed += 1;
             }
         }
         Outcome::Failure => {
             state.stats.record_failure();
             state.window.record_failure();
-            if let Some(index) = step {
-                state.steps.entry(index).or_default().record_failure();
+            if let Some(entry) = step.and_then(|index| step_slots.get(index)) {
+                entry
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .record_failure();
             }
         }
     }
 }
 
-fn collect_step_stats(workers: &[SharedStats], plan: &Plan) -> Vec<(String, WorkerStats)> {
+fn collect_step_stats(slots: &[Mutex<StepStats>], plan: &Plan) -> Vec<(String, StepStats)> {
     plan.steps
         .iter()
         .enumerate()
         .map(|(index, step)| {
-            let mut merged = WorkerStats::new();
-            for worker in workers {
-                let state = worker
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(stats) = state.steps.get(&index) {
-                    merged.merge_ref(stats);
-                }
-            }
-            (step.name.clone(), merged)
+            let stats = slots
+                .get(index)
+                .map(|slot| {
+                    slot.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone()
+                })
+                .unwrap_or_default();
+            (step.name.clone(), stats)
         })
         .collect()
 }
 
-fn step_summary(name: &str, stats: &WorkerStats, elapsed: Duration) -> StepSummary {
+fn step_summary(name: &str, stats: &StepStats, elapsed: Duration) -> StepSummary {
     // Every step is eligible for the whole run (the plan picks by weight), so
     // the run-wide elapsed is the correct denominator for a step's rps.
     let seconds = elapsed.as_secs_f64().max(1e-9);
@@ -1361,7 +1359,7 @@ async fn sampler(
 pub struct RunData {
     pub summary: Summary,
     pub stats: WorkerStats,
-    pub steps: Vec<(String, WorkerStats)>,
+    pub steps: Vec<(String, StepStats)>,
     pub timeline: Vec<SampleBlob>,
 }
 
@@ -1531,6 +1529,19 @@ pub async fn run_data(
     let workers: Vec<SharedStats> = (0..worker_count)
         .map(|_| Arc::new(Mutex::new(WorkerState::new())))
         .collect();
+    // One shared accumulator per scenario step. Before this, every worker held
+    // a full copy (four histograms) for every step it touched, so memory grew
+    // as steps x workers x 4.
+    let step_slots: Arc<Vec<Mutex<StepStats>>> = Arc::new(
+        plan.as_ref()
+            .map(|plan| {
+                plan.steps
+                    .iter()
+                    .map(|_| Mutex::new(StepStats::new()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
 
     let (stop_tx, stop_rx) = oneshot::channel();
     let mut sampler_group = TaskGroup::new();
@@ -1563,6 +1574,7 @@ pub async fn run_data(
                     measure_start,
                     index,
                     stats.clone(),
+                    step_slots.clone(),
                 )));
             }
         }
@@ -1592,6 +1604,7 @@ pub async fn run_data(
                     measure_start,
                     end,
                     index,
+                    step_slots.clone(),
                 )));
             }
             drop(rx);
@@ -1631,7 +1644,7 @@ pub async fn run_data(
     let elapsed = Instant::now().saturating_duration_since(measure_start);
     let (stats, _) = collect(&workers);
     let steps = match &plan {
-        Some(plan) => collect_step_stats(&workers, plan),
+        Some(plan) => collect_step_stats(&step_slots, plan),
         None => Vec::new(),
     };
     let mut summary = summarize(stats.clone(), elapsed, dropped.load(Ordering::Relaxed));
@@ -1921,6 +1934,7 @@ async fn closed_worker(
     measure_start: Instant,
     index: usize,
     stats: SharedStats,
+    step_slots: Arc<Vec<Mutex<StepStats>>>,
 ) {
     let plan = cfg.plan.clone();
     let mut rng = mixed_seed(0x9E37_79B9_7F4A_7C15, index);
@@ -1958,6 +1972,7 @@ async fn closed_worker(
             outcome,
             scheduler_delay,
             step_index,
+            &step_slots,
             request_started >= measure_start,
         );
         data_index += 1;
@@ -1970,6 +1985,7 @@ async fn closed_worker(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn open_worker(
     client: HttpClient,
     cfg: Arc<Config>,
@@ -1978,6 +1994,7 @@ async fn open_worker(
     measure_start: Instant,
     end: Instant,
     index: usize,
+    step_slots: Arc<Vec<Mutex<StepStats>>>,
 ) {
     let plan = cfg.plan.clone();
     let mut rng = mixed_seed(0x2545_F491_4F6C_DD1D, index);
@@ -1997,6 +2014,7 @@ async fn open_worker(
             outcome,
             queue_delay,
             step_index,
+            &step_slots,
             scheduled >= measure_start,
         );
         data_index += 1;

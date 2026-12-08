@@ -135,7 +135,7 @@ impl ShardReport {
         elapsed_s: f64,
         dropped: u64,
         stats: &WorkerStats,
-        steps: &[(String, WorkerStats)],
+        steps: &[(String, crate::metrics::StepStats)],
         timeline: &[SampleBlob],
     ) -> Self {
         Self {
