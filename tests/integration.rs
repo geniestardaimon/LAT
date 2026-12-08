@@ -526,12 +526,22 @@ async fn interrupt_returns_the_partial_ws_summary() {
     cfg.ws_message = "ping".to_owned();
     let flag = Arc::new(AtomicBool::new(false));
     cfg.interrupt = Some(flag.clone());
-    let deadline = Instant::now() + Duration::from_millis(1_500);
+    // Wait for real progress instead of a fixed sleep: slow CI runners can
+    // take longer than 300 ms to establish the first connection.
+    let (tx, mut rx) = tokio::sync::watch::channel(Summary::empty());
+    let watcher = flag.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        flag.store(true, Ordering::Relaxed);
+        while rx.changed().await.is_ok() {
+            if rx.borrow().completed > 0 {
+                watcher.store(true, Ordering::Relaxed);
+                break;
+            }
+        }
     });
-    let summary = engine::run(Arc::new(cfg), deadline, None).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let summary = engine::run(Arc::new(cfg), deadline, Some(tx))
+        .await
+        .unwrap();
     assert!(
         summary.completed > 0,
         "completed={} after the interrupt",
@@ -548,12 +558,22 @@ async fn interrupt_returns_the_partial_sse_summary() {
     cfg.sse = true;
     let flag = Arc::new(AtomicBool::new(false));
     cfg.interrupt = Some(flag.clone());
-    let deadline = Instant::now() + Duration::from_millis(1_500);
+    // Wait for real progress instead of a fixed sleep: slow CI runners can
+    // take longer than 300 ms to establish the first connection.
+    let (tx, mut rx) = tokio::sync::watch::channel(Summary::empty());
+    let watcher = flag.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        flag.store(true, Ordering::Relaxed);
+        while rx.changed().await.is_ok() {
+            if rx.borrow().completed > 0 {
+                watcher.store(true, Ordering::Relaxed);
+                break;
+            }
+        }
     });
-    let summary = engine::run(Arc::new(cfg), deadline, None).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let summary = engine::run(Arc::new(cfg), deadline, Some(tx))
+        .await
+        .unwrap();
     assert!(
         summary.completed > 0,
         "completed={} after the interrupt",
